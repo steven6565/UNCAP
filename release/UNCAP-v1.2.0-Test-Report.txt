@@ -14,6 +14,23 @@ ANDROID BUILD & STATIC CHECKS (Termux aarch64)
 [PASS] aapt2 dump badging (minSdk=29, targetSdk=34, ABIs: arm64-v8a, armeabi-v7a)
 [PASS] Secret scan (repo & source ZIP: 0 hits)
 
+WINDOWS BUILD & TESTS (GitHub Actions windows-latest)
+-----------------------------------------------------
+[BLOCKED / NOT TESTED] Run 50734522796 (UNCAP Windows Build & Release) did not start a runner.
+Exact GitHub Actions annotation:
+  "The job was not started because recent account payments have failed or your
+   spending limit needs to be increased. Please check the 'Billing & plans'
+   section in your settings"
+Note: The same billing/spending-limit block also prevented Android CI runs
+(50734522788, 50734519454, 50730400658, 50730397228, 50728302029) from starting.
+Windows source (windows/Uncap.Desktop, windows/Uncap.Tests, windows/Installer/uncap_setup.iss,
+windows/Uncap.sln) and workflow (.github/workflows/windows-build.yml) are committed and ready.
+Once GitHub Actions billing/spending limit is resolved (or the user runs workflow_dispatch
+or builds on a Windows 10/11 PC with .NET 8 SDK + Inno Setup 6), the workflow will attach:
+  - UNCAP-v1.2.0-Windows-Setup.exe
+  - UNCAP-v1.2.0-Windows-Portable.zip
+  - WINDOWS-SHA256.txt
+
 RUNTIME / DEVICE TESTS (NO EMULATOR/ADB IN TERMUX)
 --------------------------------------------------
 [NOT TESTED] Fresh APK install & in-place upgrade over v1.1.0 on physical Android device
@@ -25,7 +42,3 @@ RUNTIME / DEVICE TESTS (NO EMULATOR/ADB IN TERMUX)
 [NOT TESTED] Network disconnection, low-memory kill, rotation & renderer recovery
 [NOT TESTED] Live Windows 10/11 GUI launch, resizing & WebView2 tab-switch test
 [NOT TESTED] Unauthenticated GitHub update check (repo is private)
-
-WINDOWS BUILD & TESTS (GitHub Actions windows-latest)
------------------------------------------------------
-Status will be verified from the workflow run for tag v1.2.0-beta.1.
