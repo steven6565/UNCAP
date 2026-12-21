@@ -12,8 +12,8 @@ android {
         applicationId = "com.uncap.navigator"
         minSdk = 29 // Android 10+
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -23,9 +23,10 @@ android {
             useSupportLibrary = true
         }
 
+        val hasGoogleServices = file("google-services.json").exists()
         buildConfigField("String", "GITHUB_REPO", "\"steven6565/UNCAP\"")
-        buildConfigField("String", "DEFAULT_BACKEND_URL", "\"http://10.0.2.2:8000\"")
-        buildConfigField("String", "DEFAULT_GEMINI_MODEL", "\"gemini-2.0-flash\"")
+        buildConfigField("String", "DEFAULT_GEMINI_MODEL", "\"gemini-2.5-flash\"")
+        buildConfigField("boolean", "FIREBASE_CONFIG_PRESENT", hasGoogleServices.toString())
     }
 
     val ksPath = System.getenv("UNCAP_KEYSTORE_PATH")

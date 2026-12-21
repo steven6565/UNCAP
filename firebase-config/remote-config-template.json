@@ -1,0 +1,14 @@
+{
+  "parameters": {
+    "default_gemini_model": {
+      "defaultValue": { "value": "gemini-2.5-flash" },
+      "description": "Free-tier Gemini model used by Firebase AI Logic"
+    },
+    "maintenance_mode": {
+      "defaultValue": { "value": "false" }
+    },
+    "min_supported_version": {
+      "defaultValue": { "value": "1.1.0" }
+    }
+  }
+}

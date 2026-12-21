@@ -11,25 +11,27 @@ import androidx.datastore.preferences.preferencesDataStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.uncap.navigator.BuildConfig
+import com.uncap.navigator.browser.BrowserEngineInfo
+import com.uncap.navigator.browser.BrowserProfileManager
+import com.uncap.navigator.browser.BrowserTabSession
 import com.uncap.navigator.database.TaskRecordEntity
 import com.uncap.navigator.database.TaskTemplateEntity
 import com.uncap.navigator.database.UncapDatabase
 import com.uncap.navigator.database.WorkflowEventEntity
-import com.uncap.navigator.domain.AiAction
-import com.uncap.navigator.domain.AiActionValidator
-import com.uncap.navigator.domain.AiAnalysisResult
 import com.uncap.navigator.domain.PageSnapshot
 import com.uncap.navigator.domain.TaskConfig
 import com.uncap.navigator.domain.UrlAllowlistValidator
-import com.uncap.navigator.domain.WorkflowStatus
-import com.uncap.navigator.network.AnalyzeRequest
-import com.uncap.navigator.network.BackendClientFactory
-import com.uncap.navigator.security.InputSanitizer
-import com.uncap.navigator.security.KeystoreVault
+import com.uncap.navigator.firebase.FirebaseAIService
+import com.uncap.navigator.firebase.FirebaseConnectionInfo
+import com.uncap.navigator.firebase.FirebaseInitializer
+import com.uncap.navigator.network.PublicIpInfo
+import com.uncap.navigator.network.PublicIpMonitor
 import com.uncap.navigator.timer.CountdownParser
 import com.uncap.navigator.timer.StuckTimerTracker
 import com.uncap.navigator.timer.TimerHealth
 import com.uncap.navigator.workflow.LocalTestSiteServer
+import com.uncap.navigator.workflow.UncapWorkflowState
+import com.uncap.navigator.workflow.WorkflowStateResolver
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,27 +52,20 @@ data class UncapSettings(
     val darkTheme: Boolean = true,
     val reducedMotion: Boolean = false,
     val hapticsEnabled: Boolean = true,
-    val backendUrl: String = BuildConfig.DEFAULT_BACKEND_URL,
     val geminiModel: String = BuildConfig.DEFAULT_GEMINI_MODEL,
-    val backendTokenEnc: String = ""
+    val defaultPresetId: String = "android_mobile"
 )
 
 data class LiveWorkflowState(
-    val status: WorkflowStatus = WorkflowStatus.IDLE,
+    val state: UncapWorkflowState = UncapWorkflowState.INITIALIZING,
     val config: TaskConfig = TaskConfig(),
     val currentUrl: String = "",
-    val currentDomain: String = "",
     val stepIndex: Int = 0,
     val remainingSeconds: Int = 0,
     val initialTimerSeconds: Int = 10,
-    val pageState: String = "IDLE",
+    val reason: String = "Ready",
     val lastAction: String = "—",
-    val aiStatusText: String = "Idle",
-    val aiSourceLabel: String = "Local Monitor",
-    val aiCalls: Int = 0,
-    val tokensUsed: Int = 0,
     val elapsedSeconds: Int = 0,
-    val message: String = "",
     val clickActionNonce: Long = 0L,
     val clickButtonHint: String = ""
 )
@@ -79,37 +74,47 @@ class UncapViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx = app.applicationContext
     private val db by lazy { UncapDatabase.getInstance(ctx) }
     private val safeHandler = CoroutineExceptionHandler { _, t ->
-        _toast.value = "Error recovered: ${t.message?.take(70) ?: "unknown"}"
+        _toast.value = "Recovered: ${t.message?.take(60) ?: "error"}"
     }
 
     private val kDark = booleanPreferencesKey("dark_theme")
     private val kReduced = booleanPreferencesKey("reduced_motion")
     private val kHaptics = booleanPreferencesKey("haptics")
-    private val kBackend = stringPreferencesKey("backend_url")
     private val kModel = stringPreferencesKey("gemini_model")
-    private val kToken = stringPreferencesKey("backend_token_enc")
+    private val kPreset = stringPreferencesKey("default_preset")
 
     val taskHistory: StateFlow<List<TaskRecordEntity>> =
         db.dao().observeTasks().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
     val templates: StateFlow<List<TaskTemplateEntity>> =
         db.dao().observeTemplates().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
     val events: StateFlow<List<WorkflowEventEntity>> =
         db.dao().observeEvents().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _settings = MutableStateFlow(UncapSettings())
     val settings: StateFlow<UncapSettings> = _settings.asStateFlow()
 
-    private val _geminiConnected = MutableStateFlow(false)
-    val geminiConnected: StateFlow<Boolean> = _geminiConnected.asStateFlow()
+    // Firebase AI Logic / Spark Free-Tier connection info (NO FastAPI 10.0.2.2 dependency!)
+    private val _firebaseInfo = MutableStateFlow(FirebaseInitializer.initialInfo())
+    val firebaseInfo: StateFlow<FirebaseConnectionInfo> = _firebaseInfo.asStateFlow()
 
-    private val _backendStatusText = MutableStateFlow("Backend Offline (Local Mode Ready)")
-    val backendStatusText: StateFlow<String> = _backendStatusText.asStateFlow()
+    // Chrome-style Multi-Tab Manager (independent sessions, ONE full-size webpage visible)
+    private val _tabs = MutableStateFlow<List<BrowserTabSession>>(emptyList())
+    val tabs: StateFlow<List<BrowserTabSession>> = _tabs.asStateFlow()
 
-    private val _availableModels = MutableStateFlow(listOf("gemini-2.0-flash", "gemini-2.5-flash", "gemini-1.5-flash"))
-    val availableModels: StateFlow<List<String>> = _availableModels.asStateFlow()
+    private val _activeTabId = MutableStateFlow<String?>(null)
+    val activeTabId: StateFlow<String?> = _activeTabId.asStateFlow()
 
+    private val _closedTabsBackup = MutableStateFlow<List<BrowserTabSession>>(emptyList())
+    val closedTabsBackup: StateFlow<List<BrowserTabSession>> = _closedTabsBackup.asStateFlow()
+
+    // Real Verified Public IP & Browser Engine info
+    private val _publicIp = MutableStateFlow(PublicIpInfo())
+    val publicIp: StateFlow<PublicIpInfo> = _publicIp.asStateFlow()
+
+    private val _engineInfo = MutableStateFlow(BrowserEngineInfo())
+    val engineInfo: StateFlow<BrowserEngineInfo> = _engineInfo.asStateFlow()
+
+    // Single consistent 11-state workflow state
     private val _workflow = MutableStateFlow(LiveWorkflowState())
     val workflow: StateFlow<LiveWorkflowState> = _workflow.asStateFlow()
 
@@ -122,21 +127,26 @@ class UncapViewModel(app: Application) : AndroidViewModel(app) {
     private val stuckTracker = StuckTimerTracker(maxStuckTicks = 8)
     private var workflowStartTs: Long = 0L
     private var lastClickedKey: String = ""
+    private var lastLoggedEventKey: String = ""
     private var destinationWaitStartedTs: Long = 0L
+    private var nextTabNumber = 1
 
     init {
         viewModelScope.launch(Dispatchers.IO + safeHandler) {
             runCatching {
                 val p = ctx.uncapPrefs.data.first()
+                val model = p[kModel] ?: BuildConfig.DEFAULT_GEMINI_MODEL
                 _settings.value = UncapSettings(
                     darkTheme = p[kDark] ?: true,
                     reducedMotion = p[kReduced] ?: false,
                     hapticsEnabled = p[kHaptics] ?: true,
-                    backendUrl = p[kBackend] ?: BuildConfig.DEFAULT_BACKEND_URL,
-                    geminiModel = p[kModel] ?: BuildConfig.DEFAULT_GEMINI_MODEL,
-                    backendTokenEnc = p[kToken] ?: ""
+                    geminiModel = model,
+                    defaultPresetId = p[kPreset] ?: "android_mobile"
                 )
+                _firebaseInfo.value = FirebaseInitializer.initialInfo(model)
             }
+            _engineInfo.value = runCatching { BrowserProfileManager.inspectEngine(ctx) }.getOrDefault(BrowserEngineInfo())
+            refreshPublicIp()
         }
     }
 
@@ -151,48 +161,109 @@ class UncapViewModel(app: Application) : AndroidViewModel(app) {
     fun updateSettings(transform: UncapSettings.() -> UncapSettings) {
         val next = _settings.value.transform()
         _settings.value = next
+        _firebaseInfo.value = _firebaseInfo.value.copy(selectedModel = next.geminiModel)
         viewModelScope.launch(Dispatchers.IO + safeHandler) {
             runCatching {
                 ctx.uncapPrefs.edit {
                     it[kDark] = next.darkTheme
                     it[kReduced] = next.reducedMotion
                     it[kHaptics] = next.hapticsEnabled
-                    it[kBackend] = next.backendUrl
                     it[kModel] = next.geminiModel
-                    it[kToken] = next.backendTokenEnc
+                    it[kPreset] = next.defaultPresetId
                 }
             }
         }
     }
 
-    fun saveBackendToken(rawToken: String) {
-        val enc = KeystoreVault.encrypt(rawToken.trim())
-        updateSettings { copy(backendTokenEnc = enc) }
-        showToast("Backend token encrypted in Keystore")
+    fun testFirebaseAI() {
+        _firebaseInfo.value = FirebaseAIService.testConnection(_settings.value.geminiModel)
+        showToast(_firebaseInfo.value.statusLabel)
     }
 
-    fun testBackendConnection() {
+    fun refreshPublicIp() {
         viewModelScope.launch(safeHandler) {
-            val s = _settings.value
-            _backendStatusText.value = "Testing backend…"
-            runCatching {
-                val api = BackendClientFactory.create(s.backendUrl)
-                val token = KeystoreVault.decrypt(s.backendTokenEnc)
-                val res = api.testConnection(token)
-                _geminiConnected.value = res.geminiConfigured
-                _backendStatusText.value = if (res.geminiConfigured) {
-                    "Gemini Connected (${res.mode})"
-                } else {
-                    "Backend Online — Demo Fixture Mode (no GEMINI_API_KEY)"
-                }
-                runCatching {
-                    val m = api.models()
-                    if (m.models.isNotEmpty()) _availableModels.value = m.models
-                }
-            }.onFailure {
-                _geminiConnected.value = false
-                _backendStatusText.value = "Offline / Unreachable (${it.message?.take(48)})"
-            }
+            _publicIp.value = PublicIpMonitor.fetch()
+        }
+    }
+
+    // ---- Chrome-Style Multi-Tab Controls ----
+    fun addTab(url: String = "https://example.com", presetId: String = _settings.value.defaultPresetId, title: String = "Tab #$nextTabNumber"): BrowserTabSession {
+        val session = BrowserTabSession(
+            tabNumber = nextTabNumber++,
+            title = title,
+            url = url,
+            presetId = presetId,
+            status = UncapWorkflowState.LOADING.label
+        )
+        _tabs.value = _tabs.value + session
+        _activeTabId.value = session.id
+        return session
+    }
+
+    fun selectTab(tabId: String) {
+        if (_tabs.value.any { it.id == tabId }) {
+            _activeTabId.value = tabId
+        }
+    }
+
+    fun closeTab(tabId: String) {
+        val target = _tabs.value.firstOrNull { it.id == tabId } ?: return
+        _closedTabsBackup.value = (listOf(target) + _closedTabsBackup.value).take(10)
+        val remaining = _tabs.value.filterNot { it.id == tabId }
+        _tabs.value = remaining
+        if (_activeTabId.value == tabId) {
+            _activeTabId.value = remaining.lastOrNull()?.id
+        }
+    }
+
+    fun closeAllTabs() {
+        if (_tabs.value.isNotEmpty()) _closedTabsBackup.value = _tabs.value
+        _tabs.value = emptyList()
+        _activeTabId.value = null
+        stopTask("All tabs closed")
+    }
+
+    fun restorePreviousSession() {
+        val backup = _closedTabsBackup.value
+        if (backup.isEmpty()) {
+            showToast("No previous session to restore")
+            return
+        }
+        _tabs.value = backup
+        _activeTabId.value = backup.firstOrNull()?.id
+        _closedTabsBackup.value = emptyList()
+        showToast("Restored ${backup.size} tab(s)")
+    }
+
+    fun moveTabLeft(tabId: String) {
+        val list = _tabs.value.toMutableList()
+        val idx = list.indexOfFirst { it.id == tabId }
+        if (idx > 0) {
+            val item = list.removeAt(idx)
+            list.add(idx - 1, item)
+            _tabs.value = list
+        }
+    }
+
+    fun moveTabRight(tabId: String) {
+        val list = _tabs.value.toMutableList()
+        val idx = list.indexOfFirst { it.id == tabId }
+        if (idx in 0 until list.lastIndex) {
+            val item = list.removeAt(idx)
+            list.add(idx + 1, item)
+            _tabs.value = list
+        }
+    }
+
+    fun updateTabMeta(tabId: String, url: String? = null, title: String? = null, status: String? = null, progress: Int? = null, reason: String? = null) {
+        _tabs.value = _tabs.value.map { t ->
+            if (t.id == tabId) t.copy(
+                url = url ?: t.url,
+                title = title?.ifBlank { t.title }?.take(24) ?: t.title,
+                status = status ?: t.status,
+                progress = progress ?: t.progress,
+                statusReason = reason ?: t.statusReason
+            ) else t
         }
     }
 
@@ -200,310 +271,175 @@ class UncapViewModel(app: Application) : AndroidViewModel(app) {
         val url = LocalTestSiteServer.start()
         if (url.startsWith("http")) {
             _localServerUrl.value = url
-            showToast("Local test site running")
-        } else {
-            showToast(url)
+            showToast("Built-in test site ready")
         }
         return url
     }
 
-    fun stopLocalTestSite() {
-        LocalTestSiteServer.stop()
-        _localServerUrl.value = null
-        showToast("Local test site stopped")
-    }
-
-    fun startTask(config: TaskConfig) {
+    // ---- Single Consistent 11-State Workflow Orchestration ----
+    fun startTask(config: TaskConfig, tabCount: Int = 1, presetId: String = _settings.value.defaultPresetId) {
         stuckTracker.reset()
         lastClickedKey = ""
+        lastLoggedEventKey = ""
         destinationWaitStartedTs = 0L
         workflowStartTs = System.currentTimeMillis()
+
+        val count = tabCount.coerceIn(1, 10)
+        repeat(count) { idx ->
+            addTab(url = config.targetUrl, presetId = presetId, title = "${config.taskName.take(12)} #${idx + 1}")
+        }
+
         _workflow.value = LiveWorkflowState(
-            status = WorkflowStatus.RUNNING,
+            state = UncapWorkflowState.LOADING,
             config = config,
             currentUrl = config.targetUrl,
             stepIndex = 1,
-            pageState = "LOADING",
-            aiStatusText = "Opening page…",
-            message = "Started '${config.taskName}'"
+            reason = "Opening target URL in ${count} tab(s)"
         )
-        logEvent(config.taskName, "INFO", "Started workflow: ${config.targetUrl}")
+        logUnique(config.taskName, "INFO", "Started ${config.taskName} (${count} tab(s))")
     }
 
-    fun pauseTask() {
+    fun pauseAll() {
         val cur = _workflow.value
-        if (cur.status in listOf(WorkflowStatus.RUNNING, WorkflowStatus.WAITING_TIMER, WorkflowStatus.ANALYZING_AI)) {
-            _workflow.value = cur.copy(status = WorkflowStatus.PAUSED, message = "Paused by user")
-            logEvent(cur.config.taskName, "WARN", "Task paused")
+        if (cur.state !in listOf(UncapWorkflowState.COMPLETED, UncapWorkflowState.STOPPED, UncapWorkflowState.FAILED)) {
+            _workflow.value = cur.copy(state = UncapWorkflowState.STOPPED, reason = "Paused by user")
+            _tabs.value = _tabs.value.map { it.copy(paused = true, status = "STOPPED") }
         }
     }
 
-    fun resumeTask() {
+    fun resumeAll() {
         val cur = _workflow.value
-        if (cur.status == WorkflowStatus.PAUSED || cur.status == WorkflowStatus.MANUAL_REVIEW) {
-            _workflow.value = cur.copy(status = WorkflowStatus.RUNNING, message = "Resumed")
-            logEvent(cur.config.taskName, "INFO", "Task resumed")
-        }
+        _tabs.value = _tabs.value.map { it.copy(paused = false, status = "LOADING") }
+        _workflow.value = cur.copy(state = UncapWorkflowState.LOADING, reason = "Resumed workflow")
     }
 
     fun stopTask(reason: String = "Stopped by user") {
         val cur = _workflow.value
-        if (cur.status == WorkflowStatus.IDLE) return
+        if (cur.state == UncapWorkflowState.INITIALIZING || cur.state == UncapWorkflowState.STOPPED) return
         val elapsed = if (workflowStartTs > 0) ((System.currentTimeMillis() - workflowStartTs) / 1000L).toInt() else 0
-        _workflow.value = cur.copy(status = WorkflowStatus.STOPPED, elapsedSeconds = elapsed, message = reason)
-        persistResult("STOPPED", reason, elapsed)
-    }
-
-    fun resetTask() {
-        stuckTracker.reset()
-        lastClickedKey = ""
-        _workflow.value = LiveWorkflowState()
+        _workflow.value = cur.copy(state = UncapWorkflowState.STOPPED, elapsedSeconds = elapsed, reason = reason)
+        persistTask("STOPPED", reason, elapsed)
     }
 
     fun onPageSnapshot(snapshot: PageSnapshot) {
         val cur = _workflow.value
-        if (cur.status in listOf(WorkflowStatus.IDLE, WorkflowStatus.PAUSED, WorkflowStatus.COMPLETED, WorkflowStatus.STOPPED, WorkflowStatus.FAILED, WorkflowStatus.MANUAL_REVIEW)) {
+        if (cur.state in listOf(UncapWorkflowState.INITIALIZING, UncapWorkflowState.COMPLETED, UncapWorkflowState.STOPPED, UncapWorkflowState.FAILED)) {
             return
         }
         val elapsed = ((System.currentTimeMillis() - workflowStartTs) / 1000L).toInt()
         if (elapsed >= cur.config.maxDurationSeconds) {
-            failTask("Max task duration (${cur.config.maxDurationSeconds}s) exceeded")
+            _workflow.value = cur.copy(state = UncapWorkflowState.FAILED, elapsedSeconds = elapsed, reason = "Max duration exceeded")
+            persistTask("FAILED", "Max duration exceeded", elapsed)
             return
         }
         if (cur.stepIndex > cur.config.maxSteps) {
-            failTask("Max workflow steps (${cur.config.maxSteps}) reached")
+            _workflow.value = cur.copy(state = UncapWorkflowState.FAILED, elapsedSeconds = elapsed, reason = "Max steps reached")
+            persistTask("FAILED", "Max steps reached", elapsed)
             return
         }
 
-        // Strict allowlist check
-        if (!UrlAllowlistValidator.isAllowedUrl(snapshot.url, cur.config.targetUrl, cur.config.destinationUrl)) {
-            _workflow.value = cur.copy(
-                status = WorkflowStatus.MANUAL_REVIEW,
-                currentUrl = snapshot.url,
-                pageState = "REDIRECT_BLOCKED",
-                message = "Unexpected domain blocked. Manual review required."
-            )
-            logEvent(cur.config.taskName, "WARN", "Blocked unexpected redirect: ${snapshot.url}")
-            return
+        val allowed = UrlAllowlistValidator.isAllowedUrl(snapshot.url, cur.config.targetUrl, cur.config.destinationUrl)
+        val secs = CountdownParser.extractSeconds(snapshot.timerText.ifBlank { snapshot.visibleText })
+        val health = stuckTracker.observe(secs)
+
+        val decision = WorkflowStateResolver.resolve(
+            url = snapshot.url,
+            destinationHint = cur.config.destinationUrl,
+            hasCaptcha = snapshot.hasCaptchaMarker,
+            hasPasswordField = snapshot.hasPasswordField,
+            timerSeconds = secs,
+            timerStuck = health == TimerHealth.STUCK,
+            enabledButtons = snapshot.enabledButtons,
+            allowedDomain = allowed
+        )
+
+        val activeId = _activeTabId.value
+        if (activeId != null) {
+            updateTabMeta(activeId, url = snapshot.url, title = snapshot.title, status = decision.nextState.label, reason = decision.reason)
         }
 
-        if (snapshot.hasCaptchaMarker || snapshot.hasPasswordField) {
-            _workflow.value = cur.copy(
-                status = WorkflowStatus.MANUAL_REVIEW,
-                currentUrl = snapshot.url,
-                pageState = "RESTRICTED",
-                message = "CAPTCHA or login detected — manual intervention required."
-            )
-            logEvent(cur.config.taskName, "WARN", "Paused for CAPTCHA/login")
-            return
-        }
-
-        // Final destination detection + 3s or 5s wait
-        if (UrlAllowlistValidator.isDestinationReached(snapshot.url, cur.config.destinationUrl)) {
-            if (destinationWaitStartedTs == 0L) {
-                destinationWaitStartedTs = System.currentTimeMillis()
-                logEvent(cur.config.taskName, "OK", "Destination reached — holding ${cur.config.finalWaitSeconds}s")
-            }
-            val waited = ((System.currentTimeMillis() - destinationWaitStartedTs) / 1000L).toInt()
-            val rem = (cur.config.finalWaitSeconds - waited).coerceAtLeast(0)
-            if (rem == 0) {
-                _workflow.value = cur.copy(
-                    status = WorkflowStatus.COMPLETED,
-                    currentUrl = snapshot.url,
-                    pageState = "DESTINATION",
-                    remainingSeconds = 0,
-                    lastAction = "COMPLETE",
-                    elapsedSeconds = elapsed,
-                    aiStatusText = "Completed",
-                    message = "Workflow completed cleanly."
-                )
-                persistResult("COMPLETED", "Destination reached & verified", elapsed)
-            } else {
-                _workflow.value = cur.copy(
-                    status = WorkflowStatus.WAITING_TIMER,
-                    currentUrl = snapshot.url,
-                    pageState = "FINAL_WAIT",
-                    remainingSeconds = rem,
-                    initialTimerSeconds = cur.config.finalWaitSeconds,
-                    elapsedSeconds = elapsed,
-                    aiStatusText = "Final wait ${rem}s"
-                )
-            }
-            return
-        }
-
-        // Local countdown monitoring (NEVER calls Gemini every second!)
-        val detectedSecs = CountdownParser.extractSeconds(snapshot.timerText.ifBlank { snapshot.visibleText })
-        val timerHealth = stuckTracker.observe(detectedSecs)
-        if (timerHealth == TimerHealth.STUCK) {
-            _workflow.value = cur.copy(
-                status = WorkflowStatus.MANUAL_REVIEW,
-                currentUrl = snapshot.url,
-                pageState = "STUCK_TIMER",
-                message = "Timer appears stuck at ${detectedSecs}s — manual review requested."
-            )
-            logEvent(cur.config.taskName, "WARN", "Stuck timer detected at ${detectedSecs}s")
-            return
-        }
-        if (detectedSecs != null && detectedSecs > 0) {
-            val initSec = maxOf(cur.initialTimerSeconds, detectedSecs)
-            _workflow.value = cur.copy(
-                status = WorkflowStatus.WAITING_TIMER,
-                currentUrl = snapshot.url,
-                pageState = "WAITING",
-                remainingSeconds = detectedSecs,
-                initialTimerSeconds = initSec,
-                lastAction = "WAIT",
-                elapsedSeconds = elapsed,
-                aiStatusText = "Monitoring local countdown (${detectedSecs}s)"
-            )
-            return
-        }
-
-        // Timer finished (or none present) -> check enabled Continue/Next button with optional Gemini AI check
-        val candidateBtn = snapshot.enabledButtons.firstOrNull {
-            val l = it.lowercase()
-            l.contains("continue") || l.contains("next") || l.contains("proceed")
-        }
-        if (candidateBtn == null) {
-            _workflow.value = cur.copy(
-                status = WorkflowStatus.MANUAL_REVIEW,
-                currentUrl = snapshot.url,
-                pageState = "MISSING_BUTTON",
-                remainingSeconds = 0,
-                elapsedSeconds = elapsed,
-                message = "No enabled Continue/Next button found."
-            )
-            logEvent(cur.config.taskName, "WARN", "Missing enabled navigation button")
-            return
-        }
-
-        val clickKey = "${snapshot.url}::$candidateBtn"
-        if (clickKey == lastClickedKey) return // Prevent duplicate clicks!
-
-        if (cur.config.useAiAnalysis && _geminiConnected.value) {
-            analyzeWithBackendThenAct(snapshot, candidateBtn, clickKey, elapsed)
-        } else {
-            val localAnalysis = AiAnalysisResult(
-                pageState = "READY",
-                timerDetected = false,
-                remainingSeconds = 0,
-                continueAvailable = true,
-                destinationReached = false,
-                confidence = 0.92,
-                recommendedAction = if (candidateBtn.contains("next", true)) AiAction.NEXT else AiAction.CONTINUE,
-                source = "local-validator"
-            )
-            executeValidatedAction(localAnalysis, snapshot, candidateBtn, clickKey, elapsed)
-        }
-    }
-
-    private fun analyzeWithBackendThenAct(snapshot: PageSnapshot, candidateBtn: String, clickKey: String, elapsed: Int) {
-        val cur = _workflow.value
-        _workflow.value = cur.copy(status = WorkflowStatus.ANALYZING_AI, aiStatusText = "Analyzing page with Gemini…")
-        viewModelScope.launch(safeHandler) {
-            val s = _settings.value
-            val sanitized = InputSanitizer.sanitizeText(snapshot.visibleText)
-            val result = runCatching {
-                val api = BackendClientFactory.create(s.backendUrl)
-                val token = KeystoreVault.decrypt(s.backendTokenEnc)
-                val resp = api.analyze(
-                    AnalyzeRequest(
-                        url = snapshot.url,
-                        title = snapshot.title,
-                        visibleText = sanitized,
-                        buttonLabels = snapshot.buttonLabels,
-                        enabledButtons = snapshot.enabledButtons,
-                        timerText = snapshot.timerText,
-                        destinationHint = cur.config.destinationUrl,
-                        model = s.geminiModel
-                    ),
-                    token
-                )
-                AiAnalysisResult(
-                    pageState = resp.pageState,
-                    timerDetected = resp.timerDetected,
-                    remainingSeconds = resp.remainingSeconds,
-                    continueAvailable = resp.continueAvailable,
-                    destinationReached = resp.destinationReached,
-                    confidence = resp.confidence,
-                    recommendedAction = AiAction.fromWire(resp.recommendedAction),
-                    source = resp.source,
-                    tokensUsed = resp.tokensUsed
-                )
-            }.getOrElse {
-                AiAnalysisResult(
-                    pageState = "READY",
-                    timerDetected = false,
-                    remainingSeconds = 0,
-                    continueAvailable = true,
-                    destinationReached = false,
-                    confidence = 0.85,
-                    recommendedAction = if (candidateBtn.contains("next", true)) AiAction.NEXT else AiAction.CONTINUE,
-                    source = "offline-fallback",
-                    note = it.message.orEmpty()
-                )
-            }
-            _workflow.value = _workflow.value.copy(
-                aiCalls = _workflow.value.aiCalls + 1,
-                tokensUsed = _workflow.value.tokensUsed + result.tokensUsed,
-                aiSourceLabel = result.source
-            )
-            logEvent(cur.config.taskName, "AI", "${result.source}: ${result.pageState} -> ${result.recommendedAction.wire} (${(result.confidence * 100).toInt()}%)")
-            executeValidatedAction(result, snapshot, candidateBtn, clickKey, elapsed)
-        }
-    }
-
-    private fun executeValidatedAction(
-        analysis: AiAnalysisResult,
-        snapshot: PageSnapshot,
-        candidateBtn: String,
-        clickKey: String,
-        elapsed: Int
-    ) {
-        val approved = AiActionValidator.validate(analysis, snapshot)
-        val cur = _workflow.value
-        when (approved) {
-            AiAction.CONTINUE, AiAction.NEXT -> {
-                if (cur.config.manualConfirm) {
-                    _workflow.value = cur.copy(
-                        status = WorkflowStatus.MANUAL_REVIEW,
-                        lastAction = approved.wire,
-                        message = "Tap Resume to confirm '$candidateBtn'"
-                    )
-                    return
+        when (decision.nextState) {
+            UncapWorkflowState.DESTINATION_REACHED -> {
+                if (destinationWaitStartedTs == 0L) {
+                    destinationWaitStartedTs = System.currentTimeMillis()
+                    logUnique(cur.config.taskName, "OK", "Destination reached — waiting ${cur.config.finalWaitSeconds}s")
                 }
+                val waited = ((System.currentTimeMillis() - destinationWaitStartedTs) / 1000L).toInt()
+                val rem = (cur.config.finalWaitSeconds - waited).coerceAtLeast(0)
+                if (rem == 0) {
+                    _workflow.value = cur.copy(
+                        state = UncapWorkflowState.COMPLETED,
+                        currentUrl = snapshot.url,
+                        remainingSeconds = 0,
+                        lastAction = "COMPLETED",
+                        elapsedSeconds = elapsed,
+                        reason = "Workflow completed & destination verified"
+                    )
+                    persistTask("COMPLETED", "Destination reached & held ${cur.config.finalWaitSeconds}s", elapsed)
+                } else {
+                    _workflow.value = cur.copy(
+                        state = UncapWorkflowState.DESTINATION_REACHED,
+                        currentUrl = snapshot.url,
+                        remainingSeconds = rem,
+                        initialTimerSeconds = cur.config.finalWaitSeconds,
+                        elapsedSeconds = elapsed,
+                        reason = "Final wait ${rem}s remaining"
+                    )
+                }
+            }
+            UncapWorkflowState.WAITING -> {
+                _workflow.value = cur.copy(
+                    state = UncapWorkflowState.WAITING,
+                    currentUrl = snapshot.url,
+                    remainingSeconds = decision.remainingSeconds,
+                    initialTimerSeconds = maxOf(cur.initialTimerSeconds, decision.remainingSeconds),
+                    elapsedSeconds = elapsed,
+                    reason = decision.reason,
+                    lastAction = "WAIT"
+                )
+            }
+            UncapWorkflowState.READY -> {
+                val btn = decision.buttonToClick ?: return
+                val clickKey = "${snapshot.url}::$btn"
+                if (clickKey == lastClickedKey) return
                 lastClickedKey = clickKey
                 stuckTracker.reset()
                 _workflow.value = cur.copy(
-                    status = WorkflowStatus.RUNNING,
+                    state = UncapWorkflowState.NAVIGATING,
                     stepIndex = cur.stepIndex + 1,
                     remainingSeconds = 0,
-                    pageState = "NAVIGATING",
-                    lastAction = approved.wire,
                     elapsedSeconds = elapsed,
-                    aiStatusText = "Executing approved '$candidateBtn'",
+                    lastAction = btn,
+                    reason = decision.reason,
                     clickActionNonce = System.currentTimeMillis(),
-                    clickButtonHint = candidateBtn
+                    clickButtonHint = btn
                 )
-                logEvent(cur.config.taskName, "OK", "Approved ${approved.wire} on '$candidateBtn'")
+                logUnique(cur.config.taskName, "OK", "Navigating via '$btn'")
             }
-            AiAction.WAIT -> _workflow.value = cur.copy(status = WorkflowStatus.WAITING_TIMER, remainingSeconds = analysis.remainingSeconds)
-            else -> {
-                _workflow.value = cur.copy(status = WorkflowStatus.MANUAL_REVIEW, lastAction = approved.wire, message = "Action requires manual review ($approved)")
-                logEvent(cur.config.taskName, "WARN", "Validator requested $approved")
+            UncapWorkflowState.MANUAL_REVIEW -> {
+                _workflow.value = cur.copy(
+                    state = UncapWorkflowState.MANUAL_REVIEW,
+                    currentUrl = snapshot.url,
+                    elapsedSeconds = elapsed,
+                    reason = decision.reason,
+                    lastAction = "MANUAL_REVIEW"
+                )
+                logUnique(cur.config.taskName, "WARN", decision.reason)
             }
+            else -> Unit
         }
     }
 
-    private fun failTask(reason: String) {
-        val cur = _workflow.value
-        val elapsed = ((System.currentTimeMillis() - workflowStartTs) / 1000L).toInt()
-        _workflow.value = cur.copy(status = WorkflowStatus.FAILED, elapsedSeconds = elapsed, message = reason)
-        persistResult("FAILED", reason, elapsed)
+    private fun logUnique(taskName: String, level: String, message: String) {
+        val key = "$taskName|$level|$message"
+        if (key == lastLoggedEventKey) return
+        lastLoggedEventKey = key
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            db.dao().insertEvent(WorkflowEventEntity(taskName = taskName, level = level, message = message))
+        }
     }
 
-    private fun persistResult(status: String, summary: String, elapsed: Int) {
+    private fun persistTask(status: String, summary: String, elapsed: Int) {
         val cur = _workflow.value
         viewModelScope.launch(Dispatchers.IO + safeHandler) {
             db.dao().insertTask(
@@ -514,12 +450,10 @@ class UncapViewModel(app: Application) : AndroidViewModel(app) {
                     status = status,
                     stepsCompleted = cur.stepIndex,
                     durationSeconds = elapsed,
-                    aiCalls = cur.aiCalls,
-                    tokensUsed = cur.tokensUsed,
                     summary = summary
                 )
             )
-            logEvent(cur.config.taskName, if (status == "COMPLETED") "OK" else "WARN", "$status: $summary")
+            logUnique(cur.config.taskName, if (status == "COMPLETED") "OK" else "WARN", "$status: $summary")
         }
     }
 
@@ -546,8 +480,7 @@ class UncapViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearHistory() {
         viewModelScope.launch(Dispatchers.IO + safeHandler) {
-            db.dao().clearTasks()
-            db.dao().clearEvents()
+            db.dao().clearTasks(); db.dao().clearEvents()
             showToast("History cleared")
         }
     }
@@ -564,21 +497,14 @@ class UncapViewModel(app: Application) : AndroidViewModel(app) {
         val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
         val text = buildString {
             appendLine("UNCAP v${BuildConfig.VERSION_NAME} Diagnostic Report ($stamp)")
-            appendLine("Backend: ${_settings.value.backendUrl} | Gemini Connected: ${_geminiConnected.value}")
-            appendLine("Model: ${_settings.value.geminiModel}")
-            appendLine("Completed Tasks: ${taskHistory.value.count { it.status == "COMPLETED" }}")
-            appendLine("Failed Tasks: ${taskHistory.value.count { it.status == "FAILED" }}")
-            appendLine("\nRecent Events:")
-            events.value.take(25).forEach { appendLine("  [${it.level}] ${it.taskName}: ${it.message}") }
+            appendLine("Firebase Configured: ${_firebaseInfo.value.firebaseConfigured}")
+            appendLine("Model: ${_firebaseInfo.value.selectedModel}")
+            appendLine("Public IP: ${_publicIp.value.ip} (${_publicIp.value.countryCode})")
+            appendLine("Engine: ${_engineInfo.value.pkg} ${_engineInfo.value.version} | MultiProfile: ${_engineInfo.value.multiProfileSupported}")
+            appendLine("Completed: ${taskHistory.value.count { it.status == "COMPLETED" }} | Failed: ${taskHistory.value.count { it.status == "FAILED" }}")
         }
-        val f = File(File(ctx.filesDir, "reports").apply { mkdirs() }, "uncap_report.txt")
+        val f = File(File(ctx.filesDir, "reports").apply { mkdirs() }, "uncap_report_v110.txt")
         f.writeText(text)
         return f.absolutePath
-    }
-
-    private fun logEvent(taskName: String, level: String, message: String) {
-        viewModelScope.launch(Dispatchers.IO + safeHandler) {
-            db.dao().insertEvent(WorkflowEventEntity(taskName = taskName, level = level, message = message))
-        }
     }
 }

@@ -25,30 +25,31 @@ data class UncapColors(
     val isDark: Boolean
 )
 
+/** Liquid Glass UI V2 Palette */
 val DarkUncapColors = UncapColors(
-    bg = Color(0xFF050810),
-    bgSecondary = Color(0xFF0B1220),
-    glass = Color(0xB80E182B),
-    glassElevated = Color(0xCC14213B),
-    glassBorder = Color(0x2EFFFFFF),
-    glassBorderAccent = Color(0x66387BFF),
-    primary = Color(0xFF387BFF),
-    secondary = Color(0xFF00D4FF),
-    success = Color(0xFF32E6A1),
+    bg = Color(0xFF030712),
+    bgSecondary = Color(0xFF080F1E),
+    glass = Color(0xC2101B33),
+    glassElevated = Color(0xD9152340),
+    glassBorder = Color(0x30FFFFFF),
+    glassBorderAccent = Color(0x703478FF),
+    primary = Color(0xFF3478FF),
+    secondary = Color(0xFF00D9FF),
+    success = Color(0xFF20E6A2),
     warning = Color(0xFFFFB547),
-    error = Color(0xFFFF526C),
+    error = Color(0xFFFF425F),
     textPrimary = Color(0xFFF6F8FF),
     textSecondary = Color(0xFF94A3B8),
     isDark = true
 )
 
 val LightUncapColors = UncapColors(
-    bg = Color(0xFFF2F6FF),
-    bgSecondary = Color(0xFFE6EEFF),
-    glass = Color(0xD9FFFFFF),
-    glassElevated = Color(0xF0FFFFFF),
-    glassBorder = Color(0x260F172A),
-    glassBorderAccent = Color(0x66387BFF),
+    bg = Color(0xFFF1F6FF),
+    bgSecondary = Color(0xFFE4ECFF),
+    glass = Color(0xDEFFFFFF),
+    glassElevated = Color(0xF5FFFFFF),
+    glassBorder = Color(0x240F172A),
+    glassBorderAccent = Color(0x663478FF),
     primary = Color(0xFF1D62F0),
     secondary = Color(0xFF0099C2),
     success = Color(0xFF059669),

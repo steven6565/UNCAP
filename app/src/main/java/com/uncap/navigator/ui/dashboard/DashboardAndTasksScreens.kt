@@ -3,6 +3,7 @@ package com.uncap.navigator.ui.dashboard
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,12 +16,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -41,12 +46,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.uncap.navigator.BuildConfig
+import com.uncap.navigator.browser.DevicePresets
 import com.uncap.navigator.domain.TaskConfig
+import com.uncap.navigator.firebase.FirebaseInitializer
 import com.uncap.navigator.ui.UncapViewModel
 import com.uncap.navigator.ui.components.AiAnalysisOrb
 import com.uncap.navigator.ui.components.GlassCard
@@ -55,21 +61,18 @@ import com.uncap.navigator.ui.components.UncapLogoMark
 import com.uncap.navigator.ui.theme.UncapTheme
 
 @Composable
-fun HomeDashboardScreen(
-    vm: UncapViewModel,
-    onNavigate: (String) -> Unit
-) {
+fun HomeDashboardScreen(vm: UncapViewModel, onNavigate: (String) -> Unit) {
     val uc = UncapTheme.colors
     val tasks by vm.taskHistory.collectAsState()
-    val geminiOk by vm.geminiConnected.collectAsState()
-    val statusText by vm.backendStatusText.collectAsState()
+    val tabs by vm.tabs.collectAsState()
+    val fb by vm.firebaseInfo.collectAsState()
+    val ip by vm.publicIp.collectAsState()
     val wf by vm.workflow.collectAsState()
     val localUrl by vm.localServerUrl.collectAsState()
 
     val completed = tasks.count { it.status == "COMPLETED" }
     val failed = tasks.count { it.status == "FAILED" }
     val avgSec = if (completed > 0) tasks.filter { it.status == "COMPLETED" }.map { it.durationSeconds }.average().toInt() else 0
-    val totalTokens = tasks.sumOf { it.tokensUsed }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -82,21 +85,23 @@ fun HomeDashboardScreen(
                     UncapLogoMark(size = 42.dp)
                     Column {
                         Text("UNCAP", color = uc.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 2.sp)
-                        Text("Intelligent Web Navigation", color = uc.secondary, fontSize = 11.sp)
+                        Text("v1.1.0 • Intelligent Web Navigation", color = uc.secondary, fontSize = 10.sp)
                     }
                 }
-                StatusBadge(text = if (geminiOk) "GEMINI LIVE" else "LOCAL MODE", color = if (geminiOk) uc.success else uc.secondary)
+                StatusBadge(
+                    text = if (fb.geminiReady) "GEMINI LIVE" else if (fb.firebaseConfigured) "FIREBASE" else "LOCAL MODE",
+                    color = if (fb.geminiReady) uc.success else uc.secondary
+                )
             }
         }
 
-        // Hero Liquid Glass AI Status Card
         item {
             GlassCard(accentBorder = true) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    AiAnalysisOrb(active = geminiOk, size = 48.dp)
+                    AiAnalysisOrb(active = fb.geminiReady, size = 46.dp)
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(statusText, color = uc.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        Text("Active Task: ${wf.status.name} • Step ${wf.stepIndex}", color = uc.textSecondary, fontSize = 11.sp)
+                        Text(fb.statusLabel, color = uc.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text("${ip.flagEmoji()} ${ip.ip} • ${tabs.size} tab(s) • State: ${wf.state.label}", color = uc.textSecondary, fontSize = 11.sp)
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -114,7 +119,7 @@ fun HomeDashboardScreen(
                         onClick = {
                             val url = localUrl ?: vm.startLocalTestSite()
                             if (url.startsWith("http")) {
-                                vm.startTask(TaskConfig(taskName = "Local 3-Step QA", targetUrl = url, destinationUrl = "destination.html", finalWaitSeconds = 5))
+                                vm.startTask(TaskConfig(taskName = "Local 3-Step QA", targetUrl = url, destinationUrl = "destination.html", finalWaitSeconds = 5), tabCount = 1)
                                 onNavigate("browser")
                             }
                         },
@@ -128,7 +133,6 @@ fun HomeDashboardScreen(
             }
         }
 
-        // Real Recorded KPI Grid
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 GlassCard(modifier = Modifier.weight(1f)) {
@@ -139,17 +143,9 @@ fun HomeDashboardScreen(
                     Text("Failed", color = uc.textSecondary, fontSize = 11.sp)
                     Text("$failed", color = uc.error, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 }
-            }
-        }
-        item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 GlassCard(modifier = Modifier.weight(1f)) {
                     Text("Avg Time", color = uc.textSecondary, fontSize = 11.sp)
                     Text(if (avgSec > 0) "${avgSec}s" else "—", color = uc.secondary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                }
-                GlassCard(modifier = Modifier.weight(1f)) {
-                    Text("AI Tokens Used", color = uc.textSecondary, fontSize = 11.sp)
-                    Text("$totalTokens", color = uc.primary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -158,7 +154,7 @@ fun HomeDashboardScreen(
         if (tasks.isEmpty()) {
             item {
                 GlassCard {
-                    Text("No completed workflows yet. Tap 'Run Test Site' to test the built-in 10s → 5s → destination QA workflow live.", color = uc.textSecondary, fontSize = 12.sp)
+                    Text("No workflows recorded yet. Tap 'Run Test Site' to test the built-in 10s → 5s → destination workflow.", color = uc.textSecondary, fontSize = 12.sp)
                 }
             }
         } else {
@@ -167,7 +163,7 @@ fun HomeDashboardScreen(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(t.taskName, color = uc.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Text("${t.stepsCompleted} steps • ${t.durationSeconds}s • ${t.targetUrl}", color = uc.textSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${t.stepsCompleted} steps • ${t.durationSeconds}s • ${t.summary}", color = uc.textSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         StatusBadge(t.status, if (t.status == "COMPLETED") uc.success else uc.warning)
                     }
@@ -184,14 +180,17 @@ fun NewTaskScreen(vm: UncapViewModel, onStartBrowser: () -> Unit) {
     val localUrl by vm.localServerUrl.collectAsState()
 
     var name by remember { mutableStateOf("Authorized QA Workflow") }
-    var target by remember(localUrl) { mutableStateOf(localUrl ?: "http://127.0.0.1:8080/step-one.html") }
+    var target by remember(localUrl) { mutableStateOf(localUrl ?: "https://example.com") }
     var dest by remember { mutableStateOf("destination.html") }
-    var finalWait by remember { mutableStateOf(5) }
+    var tabCount by remember { mutableStateOf("1") }
+    var presetId by remember { mutableStateOf("android_mobile") }
+    var finalWaitMode by remember { mutableStateOf(5) } // 3, 5, or -1 (custom)
+    var customWait by remember { mutableStateOf("7") }
     var maxSteps by remember { mutableStateOf("10") }
     var timeout by remember { mutableStateOf("30") }
     var retries by remember { mutableStateOf("2") }
-    var manualConfirm by remember { mutableStateOf(false) }
-    var useAi by remember { mutableStateOf(true) }
+
+    val effectiveWait = if (finalWaitMode == -1) (customWait.toIntOrNull() ?: 5).coerceIn(1, 60) else finalWaitMode
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -199,37 +198,39 @@ fun NewTaskScreen(vm: UncapViewModel, onStartBrowser: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Text("New Task", color = uc.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Text("Configure owned or authorized multi-step workflows.", color = uc.textSecondary, fontSize = 12.sp)
+            Text("Task Configuration", color = uc.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text("Chrome-style multi-tab runner for authorized non-monetized test workflows.", color = uc.textSecondary, fontSize = 12.sp)
         }
 
         item {
             GlassCard(accentBorder = true) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Task Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(value = target, onValueChange = { target = it }, label = { Text("Authorized Target URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = target, onValueChange = { target = it }, label = { Text("Authorized Testing URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(value = dest, onValueChange = { dest = it }, label = { Text("Expected Destination Hint") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(8.dp))
+                Text("Device Compatibility Preset", color = uc.textSecondary, fontSize = 11.sp)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DevicePresets.all.forEach { p ->
+                        FilterChip(selected = presetId == p.id, onClick = { presetId = p.id }, label = { Text(p.label, fontSize = 10.sp) })
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
                 Text("Final Destination Wait", color = uc.textSecondary, fontSize = 11.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = finalWait == 3, onClick = { finalWait = 3 }, label = { Text("3 seconds") })
-                    FilterChip(selected = finalWait == 5, onClick = { finalWait = 5 }, label = { Text("5 seconds") })
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FilterChip(selected = finalWaitMode == 3, onClick = { finalWaitMode = 3 }, label = { Text("3s") })
+                    FilterChip(selected = finalWaitMode == 5, onClick = { finalWaitMode = 5 }, label = { Text("5s") })
+                    FilterChip(selected = finalWaitMode == -1, onClick = { finalWaitMode = -1 }, label = { Text("Custom") })
+                    if (finalWaitMode == -1) {
+                        OutlinedTextField(value = customWait, onValueChange = { customWait = it.filter(Char::isDigit) }, label = { Text("Sec") }, singleLine = true, modifier = Modifier.width(80.dp))
+                    }
                 }
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = tabCount, onValueChange = { tabCount = it.filter(Char::isDigit) }, label = { Text("Tabs (1-10)") }, singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(value = maxSteps, onValueChange = { maxSteps = it.filter(Char::isDigit) }, label = { Text("Max Steps") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = timeout, onValueChange = { timeout = it.filter(Char::isDigit) }, label = { Text("Timeout (s)") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = retries, onValueChange = { retries = it.filter(Char::isDigit) }, label = { Text("Retries") }, singleLine = true, modifier = Modifier.weight(1f))
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Use Gemini AI Analysis", color = uc.textPrimary, fontSize = 13.sp)
-                    Switch(checked = useAi, onCheckedChange = { useAi = it })
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Manual Confirmation Before Click", color = uc.textPrimary, fontSize = 13.sp)
-                    Switch(checked = manualConfirm, onCheckedChange = { manualConfirm = it })
+                    OutlinedTextField(value = timeout, onValueChange = { timeout = it.filter(Char::isDigit) }, label = { Text("Timeout s") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -239,14 +240,12 @@ fun NewTaskScreen(vm: UncapViewModel, onStartBrowser: () -> Unit) {
                                 taskName = name.ifBlank { "QA Workflow" },
                                 targetUrl = target,
                                 destinationUrl = dest,
-                                finalWaitSeconds = finalWait,
+                                finalWaitSeconds = effectiveWait,
                                 maxSteps = (maxSteps.toIntOrNull() ?: 10).coerceIn(1, 30),
                                 pageTimeoutSeconds = (timeout.toIntOrNull() ?: 30).coerceIn(10, 120),
-                                maxRetries = (retries.toIntOrNull() ?: 2).coerceIn(0, 5),
-                                manualConfirm = manualConfirm,
-                                useAiAnalysis = useAi
+                                maxRetries = (retries.toIntOrNull() ?: 2).coerceIn(0, 5)
                             )
-                            vm.startTask(cfg)
+                            vm.startTask(cfg, tabCount = (tabCount.toIntOrNull() ?: 1).coerceIn(1, 10), presetId = presetId)
                             onStartBrowser()
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = uc.primary, contentColor = Color.White),
@@ -257,9 +256,19 @@ fun NewTaskScreen(vm: UncapViewModel, onStartBrowser: () -> Unit) {
                         Text("Start Task", fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(onClick = {
-                        vm.saveTemplate(TaskConfig(name, target, dest, finalWait, maxSteps.toIntOrNull() ?: 10, timeout.toIntOrNull() ?: 30, retries.toIntOrNull() ?: 2))
-                    }) {
-                        Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                        vm.saveTemplate(TaskConfig(name, target, dest, effectiveWait, maxSteps.toIntOrNull() ?: 10, timeout.toIntOrNull() ?: 30, retries.toIntOrNull() ?: 2))
+                    }) { Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = { vm.pauseAll() }, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Outlined.Pause, contentDescription = null, modifier = Modifier.size(14.dp)); Spacer(Modifier.width(3.dp)); Text("Pause All", fontSize = 10.sp)
+                    }
+                    OutlinedButton(onClick = { vm.resumeAll() }, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp)); Spacer(Modifier.width(3.dp)); Text("Resume", fontSize = 10.sp)
+                    }
+                    OutlinedButton(onClick = { vm.closeAllTabs() }, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Outlined.Stop, contentDescription = null, modifier = Modifier.size(14.dp)); Spacer(Modifier.width(3.dp)); Text("Stop All", fontSize = 10.sp)
                     }
                 }
             }
@@ -269,7 +278,7 @@ fun NewTaskScreen(vm: UncapViewModel, onStartBrowser: () -> Unit) {
             item { Text("Saved Templates", color = uc.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
             items(templates, key = { it.id }) { tpl ->
                 GlassCard(padding = 12.dp, onClick = {
-                    name = tpl.name; target = tpl.targetUrl; dest = tpl.destinationUrl; finalWait = tpl.finalWaitSeconds
+                    name = tpl.name; target = tpl.targetUrl; dest = tpl.destinationUrl; finalWaitMode = tpl.finalWaitSeconds
                 }) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
@@ -310,7 +319,7 @@ fun HistoryScreen(vm: UncapViewModel) {
                         Text(t.taskName, color = uc.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         StatusBadge(t.status, if (t.status == "COMPLETED") uc.success else uc.warning)
                     }
-                    Text("${t.stepsCompleted} steps • ${t.durationSeconds}s • AI calls: ${t.aiCalls} • Tokens: ${t.tokensUsed}", color = uc.secondary, fontSize = 10.sp)
+                    Text("${t.stepsCompleted} steps • ${t.durationSeconds}s", color = uc.secondary, fontSize = 10.sp)
                     Text(t.summary, color = uc.textSecondary, fontSize = 11.sp)
                 }
             }
@@ -323,11 +332,8 @@ fun SettingsScreen(vm: UncapViewModel) {
     val uc = UncapTheme.colors
     val ctx = LocalContext.current
     val s by vm.settings.collectAsState()
-    val statusText by vm.backendStatusText.collectAsState()
-    val models by vm.availableModels.collectAsState()
-
-    var backendUrl by remember(s.backendUrl) { mutableStateOf(s.backendUrl) }
-    var tokenInput by remember { mutableStateOf("") }
+    val fb by vm.firebaseInfo.collectAsState()
+    val engine by vm.engineInfo.collectAsState()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -335,35 +341,40 @@ fun SettingsScreen(vm: UncapViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Text("Settings & AI Control", color = uc.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Text("UNCAP v${BuildConfig.VERSION_NAME} • ${BuildConfig.APPLICATION_ID}", color = uc.textSecondary, fontSize = 11.sp)
+            Text("AI & Firebase Control", color = uc.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text("UNCAP v${BuildConfig.VERSION_NAME} • ${BuildConfig.APPLICATION_ID} • No VPS Required", color = uc.textSecondary, fontSize = 11.sp)
         }
 
         item {
             GlassCard(accentBorder = true) {
-                Text("Gemini Backend Service", color = uc.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                Text(statusText, color = uc.secondary, fontSize = 11.sp)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Firebase AI Logic (Spark Tier)", color = uc.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    StatusBadge(if (fb.firebaseConfigured) "CONFIGURED" else "LOCAL MODE", if (fb.firebaseConfigured) uc.success else uc.secondary)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text("Status: ${fb.statusLabel}", color = uc.secondary, fontSize = 11.sp)
+                Text("Quota: ${fb.quotaInfo}", color = uc.textSecondary, fontSize = 10.sp)
+                if (fb.lastError.isNotBlank()) {
+                    Text("Note: ${fb.lastError}", color = uc.warning, fontSize = 10.sp)
+                }
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(value = backendUrl, onValueChange = { backendUrl = it }, label = { Text("Backend URL (never embed API key in APK)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(6.dp))
-                OutlinedTextField(value = tokenInput, onValueChange = { tokenInput = it }, label = { Text("Backend Auth Token (optional)") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                Text("Free-Tier Gemini Model", color = uc.textSecondary, fontSize = 11.sp)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FirebaseInitializer.supportedFreeTierModels.forEach { m ->
+                        FilterChip(selected = s.geminiModel == m, onClick = { vm.updateSettings { copy(geminiModel = m) } }, label = { Text(m.removePrefix("gemini-"), fontSize = 10.sp) })
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = {
-                        vm.updateSettings { copy(backendUrl = backendUrl.trim()) }
-                        if (tokenInput.isNotBlank()) vm.saveBackendToken(tokenInput)
-                        vm.testBackendConnection()
-                    }, colors = ButtonDefaults.buttonColors(containerColor = uc.primary, contentColor = Color.White)) {
+                    Button(onClick = { vm.testFirebaseAI() }, colors = ButtonDefaults.buttonColors(containerColor = uc.primary, contentColor = Color.White)) {
                         Icon(Icons.Outlined.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Test AI", fontWeight = FontWeight.Bold)
                     }
-                }
-                Spacer(Modifier.height(8.dp))
-                Text("Model Selection", color = uc.textSecondary, fontSize = 11.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    models.take(3).forEach { m ->
-                        FilterChip(selected = s.geminiModel == m, onClick = { vm.updateSettings { copy(geminiModel = m) } }, label = { Text(m.removePrefix("gemini-"), fontSize = 10.sp) })
+                    OutlinedButton(onClick = { vm.refreshPublicIp(); vm.testFirebaseAI() }) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Reconnect", fontSize = 12.sp)
                     }
                 }
             }
@@ -371,8 +382,21 @@ fun SettingsScreen(vm: UncapViewModel) {
 
         item {
             GlassCard {
+                Text("Browser Engine & Isolation", color = uc.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text("${engine.pkg} (${engine.version})", color = uc.secondary, fontSize = 11.sp)
+                Text(
+                    if (engine.multiProfileSupported) "MULTI_PROFILE supported — genuine ProfileStore cookie/storage isolation enabled."
+                    else "MULTI_PROFILE unavailable on this WebView version — tabs share fallback storage.",
+                    color = if (engine.multiProfileSupported) uc.success else uc.warning,
+                    fontSize = 10.sp
+                )
+            }
+        }
+
+        item {
+            GlassCard {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Midnight Dark Mode", color = uc.textPrimary, fontSize = 13.sp)
+                    Text("OLED Dark Theme", color = uc.textPrimary, fontSize = 13.sp)
                     Switch(checked = s.darkTheme, onCheckedChange = { vm.updateSettings { copy(darkTheme = it) } })
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -394,7 +418,7 @@ fun SettingsScreen(vm: UncapViewModel) {
                         val path = vm.exportDiagnosticReport()
                         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         cm.setPrimaryClip(ClipData.newPlainText("UNCAP Report", path))
-                        vm.showToast("Report saved: $path")
+                        vm.showToast("Saved: $path")
                     }, modifier = Modifier.weight(1f)) { Text("Export Report", fontSize = 11.sp) }
                 }
             }

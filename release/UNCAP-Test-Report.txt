@@ -1,0 +1,14 @@
+UNCAP v1.1.0 — AUTOMATED TEST & VERIFICATION REPORT
+===================================================
+Executed Tests (PASS):
+- Android :app:testDebugUnitTest -> 6 passed, 0 failed, 0 errors, 0 skipped
+  - com.uncap.navigator.UncapUnitTests: 4 tests, 0 failures, 0 errors
+  - com.uncap.navigator.WorkflowStateTests: 2 tests, 0 failures, 0 errors
+- :app:lintDebug                 -> 0 error(s), 58 warning(s)
+- :app:assembleDebug             -> SUCCESS (0 compiler warnings, versionCode=2, versionName=1.1.0)
+- apksigner verify               -> VERIFIED (APK Signature Scheme v2, preserved cert b4db4d125d18a0b80c3f4a9e032798eb6cfb524afbec02272d394a611b3ddd30)
+
+NOT EXECUTED (No emulator/adb inside Termux runtime):
+- Live Firebase AI Logic call (requires user google-services.json + Firebase Spark project)
+- Multi-tab ProfileStore isolation check on physical Android 15 WebView
+- Upgrade-in-place install over v1.0.0 on physical device
