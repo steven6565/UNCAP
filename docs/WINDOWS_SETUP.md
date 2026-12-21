@@ -4,6 +4,11 @@
 - Windows 10 (64-bit) or Windows 11 (64-bit)
 - **Microsoft Edge WebView2 Runtime** (pre-installed on Windows 11 and most Windows 10 PCs; if missing, install from Microsoft's official WebView2 Runtime download page).
 
+## Direct Downloads (`v1.2.0-beta.1`)
+- Installer EXE: https://github.com/steven6565/UNCAP/releases/download/v1.2.0-beta.1/UNCAP-v1.2.0-Windows-Setup.exe
+- Portable ZIP: https://github.com/steven6565/UNCAP/releases/download/v1.2.0-beta.1/UNCAP-v1.2.0-Windows-Portable.zip
+- Checksums: https://github.com/steven6565/UNCAP/releases/download/v1.2.0-beta.1/SHA256SUMS.txt
+
 ## Installation Options
 1. **Installer EXE (`UNCAP-v1.2.0-Windows-Setup.exe`):** Standard per-user Inno Setup installer (no admin required) with Desktop and Start Menu shortcuts plus uninstaller.
 2. **Portable ZIP (`UNCAP-v1.2.0-Windows-Portable.zip`):** Extract to any folder and run `UNCAP.exe`. Built as self-contained `win-x64` (.NET 8 runtime included).

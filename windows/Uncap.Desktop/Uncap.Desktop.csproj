@@ -7,6 +7,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>UNCAP</AssemblyName>
     <Version>1.2.0</Version>
+    <Product>UNCAP — Intelligent Web Navigation</Product>
+    <Company>UNCAP</Company>
+    <Description>Persistent multi-tab WebView2 browser workspace for authorized web workflows.</Description>
     <ApplicationIcon>Assets\uncap.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
