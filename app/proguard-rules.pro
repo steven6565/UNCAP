@@ -1,0 +1,8 @@
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-keep class com.uncap.navigator.ai.** { *; }
+-keep class com.uncap.navigator.database.** { *; }
+-keep class com.uncap.navigator.network.** { *; }
+-keep class com.uncap.navigator.domain.** { *; }
+-keep class com.google.gson.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**

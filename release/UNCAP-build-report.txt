@@ -1,0 +1,12 @@
+UNCAP v1.0.0 — BUILD REPORT
+===========================
+App Name:      UNCAP (Intelligent Web Navigation)
+Package ID:    com.uncap.navigator
+Version:       1.0.0 (versionCode 1)
+Min / Target:  API 29 (Android 10) / API 34 (Android 14)
+ABIs:          arm64-v8a, armeabi-v7a
+Build Host:    Android Termux (aarch64), Gradle 8.9, AGP 8.5.2, Kotlin 1.9.24
+Compiler:      0 errors, 0 warnings
+Lint:          0 error(s), 51 warning(s)
+Signature:     APK Signature Scheme v2 VERIFIED (RSA 2048, debug keystore)
+Security:      Zero Gemini API keys embedded in APK or source code

@@ -1,0 +1,12 @@
+UNCAP v1.0.0 — AUTOMATED TEST REPORT
+====================================
+Executed Tests (PASS):
+- Android :app:testDebugUnitTest -> 4 passed, 0 failed, 0 errors, 0 skipped
+  - com.uncap.navigator.UncapUnitTests: 4 tests, 0 failures, 0 errors
+- Python backend/tests           -> 2 passed, 0 failed, 0 errors (sanitizer + fixture analyzer)
+- :app:lintDebug                 -> 0 error(s), 51 warning(s)
+
+NOT EXECUTED (No emulator/adb inside Termux runtime):
+- Live WebView countdown interaction against test-website on physical Android 15 device
+- Live Gemini API call (intentionally excluded from committed/embedded config)
+- Emulator smoke test (workflow added at .github/workflows/android-test.yml)

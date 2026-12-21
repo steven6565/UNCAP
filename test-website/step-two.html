@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>UNCAP Step 2 — 5s Timer</title><link rel="stylesheet" href="styles.css"></head>
+<body>
+  <div class="card">
+    <span class="badge">STEP 2 OF 3</span>
+    <h1>Finalizing Route</h1>
+    <p>Wait for the 5-second countdown, then proceed to the final destination confirmation.</p>
+    <div id="timer" class="timer">Please wait 5 seconds</div>
+    <button id="nextBtn" disabled>Next</button>
+  </div>
+  <script src="timer.js"></script>
+  <script>startCountdown(5, "timer", "nextBtn", "destination.html", false);</script>
+</body>
+</html>

@@ -1,0 +1,5 @@
+<resources>
+    <style name="Theme.UNCAP" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#050810</item>
+    </style>
+</resources>

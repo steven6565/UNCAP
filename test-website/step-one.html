@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>UNCAP Step 1 — 10s Timer</title><link rel="stylesheet" href="styles.css"></head>
+<body>
+  <div class="card">
+    <span class="badge">STEP 1 OF 3</span>
+    <h1>Verification Countdown</h1>
+    <p>The Continue button activates automatically once the real 10-second countdown reaches zero.</p>
+    <div id="timer" class="timer">Please wait 10 seconds</div>
+    <button id="continueBtn" disabled>Continue</button>
+  </div>
+  <script src="timer.js"></script>
+  <script>startCountdown(10, "timer", "continueBtn", "step-two.html", false);</script>
+</body>
+</html>
