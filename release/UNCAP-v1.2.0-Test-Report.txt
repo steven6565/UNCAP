@@ -7,32 +7,25 @@ Android Cert SHA-256: b4db4d125d18a0b80c3f4a9e032798eb6cfb524afbec02272d394a611b
 
 ANDROID BUILD & STATIC CHECKS (Termux aarch64)
 ----------------------------------------------
-[PASS] :app:assembleDebug (BUILD SUCCESSFUL in 2m 22s, 54 MB APK)
-[PASS] :app:testDebugUnitTest (7/7 tests passed: UncapUnitTests 4, WorkflowStateTests 2, V120StabilityTests 1)
+[PASS] :app:assembleDebug (BUILD SUCCESSFUL in 2m 22s, 56,510,063 bytes)
+[PASS] :app:testDebugUnitTest (7/7 passed: UncapUnitTests 4, WorkflowStateTests 2, V120StabilityTests 1)
 [PASS] :app:lintDebug (0 errors, 62 warnings, 1 info)
 [PASS] apksigner verify (APK Signature Scheme v2 verified; matches v1.0.0/v1.1.0 key)
 [PASS] aapt2 dump badging (minSdk=29, targetSdk=34, ABIs: arm64-v8a, armeabi-v7a)
 [PASS] Secret scan (repo & source ZIP: 0 hits)
 
-WINDOWS BUILD & TESTS (GitHub Actions windows-latest)
------------------------------------------------------
-[BLOCKED / NOT TESTED] Run 50734522796 (UNCAP Windows Build & Release) did not start a runner.
-Exact GitHub Actions annotation:
-  "The job was not started because recent account payments have failed or your
-   spending limit needs to be increased. Please check the 'Billing & plans'
-   section in your settings"
-Note: The same billing/spending-limit block also prevented Android CI runs
-(50734522788, 50734519454, 50730400658, 50730397228, 50728302029) from starting.
-Windows source (windows/Uncap.Desktop, windows/Uncap.Tests, windows/Installer/uncap_setup.iss,
-windows/Uncap.sln) and workflow (.github/workflows/windows-build.yml) are committed and ready.
-Once GitHub Actions billing/spending limit is resolved (or the user runs workflow_dispatch
-or builds on a Windows 10/11 PC with .NET 8 SDK + Inno Setup 6), the workflow will attach:
-  - UNCAP-v1.2.0-Windows-Setup.exe
-  - UNCAP-v1.2.0-Windows-Portable.zip
-  - WINDOWS-SHA256.txt
+WINDOWS BUILD & TESTS (GitHub Actions windows-latest, run 50744591412)
+----------------------------------------------------------------------
+[PASS] Generate Windows ICO from docs/uncap-logo.png (16..256 px)
+[PASS] dotnet test Uncap.Tests (Failed: 0, Passed: 3, Skipped: 0, Total: 3, 22 ms)
+[PASS] dotnet publish win-x64 self-contained Portable ZIP (72,813,041 bytes)
+[PASS] Inno Setup 6 installer compile (29.250 sec, 51,573,889 bytes)
+[PASS] PE 'MZ' header verification on UNCAP-v1.2.0-Windows-Setup.exe
+[PASS] SHA-256 generated and uploaded to v1.2.0-beta.1
+NOTE: Windows binaries are unsigned (no commercial code-signing certificate).
 
-RUNTIME / DEVICE TESTS (NO EMULATOR/ADB IN TERMUX)
---------------------------------------------------
+RUNTIME / DEVICE TESTS (NO EMULATOR/ADB/WINDOWS GUI HOST)
+---------------------------------------------------------
 [NOT TESTED] Fresh APK install & in-place upgrade over v1.1.0 on physical Android device
 [NOT TESTED] 5-tab / 50x switch zero-reload test against live HTTP server counter
 [NOT TESTED] Scroll position, form state & history preservation on live WebView
@@ -40,5 +33,4 @@ RUNTIME / DEVICE TESTS (NO EMULATOR/ADB IN TERMUX)
 [NOT TESTED] Live Gemini / Firebase AI Logic request & quota exhaustion test
 [NOT TESTED] Live countdown accuracy & 3s/5s destination wait on device WebView
 [NOT TESTED] Network disconnection, low-memory kill, rotation & renderer recovery
-[NOT TESTED] Live Windows 10/11 GUI launch, resizing & WebView2 tab-switch test
-[NOT TESTED] Unauthenticated GitHub update check (repo is private)
+[NOT TESTED] Live Windows 10/11 GUI launch, resizing, SmartScreen & WebView2 tab switch
