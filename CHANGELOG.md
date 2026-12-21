@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.2.0-beta.1 — 2026-12-21 (Android & Windows Edition)
+- **Persistent Browser Tab Architecture (Android):** Replaced Compose `AnimatedContent` + `DisposableEffect { destroy() }` with `PersistentTabManager` (`ConcurrentHashMap<String, WebView>`) hosted inside a single persistent `FrameLayout`. Switching tabs or navigating across screens toggles `View.VISIBLE` / `View.GONE` without reloading pages or destroying scroll/navigation/form state. Initial `loadUrl()` executes once per tab creation.
+- **Independent Per-Tab Task Isolation:** Separated task states into `tabTasks: StateFlow<Map<String, TabTaskState>>` with individual `pauseTab`, `resumeTab`, `stopTabTask`, plus `pauseAll` / `resumeAll` / `stopAll`. Ordinary browsing tabs (`!active`) no longer trigger intrusive `MANUAL_REVIEW` popups.
+- **Honest Gemini Connection Diagnostics:** Added `GeminiConnectionVerifier` and Developer Diagnostics fields in Settings (`Firebase Init`, `Gemini Connected`, `Requests`, `App Check`, `Backend`, `Last Response`). Never reports `CONNECTED` unless a live request succeeds.
+- **Real Native Windows Desktop Edition (`windows/`):** Added a .NET 8 WPF + Microsoft WebView2 desktop app (`win-x64`) with a persistent `WebView2` tab pool (`Visibility.Visible` / `Collapsed`, zero reloads on switch), per-tab user-data directories, keyboard shortcuts (`Ctrl+T`, `Ctrl+W`, `Ctrl+R`, `F5`, `Ctrl+L`), Dark/Light theme toggle, Diagnostics dialog, GitHub release update check, xUnit tests, and Inno Setup 6 installer (`UNCAP-v1.2.0-Windows-Setup.exe` + `UNCAP-v1.2.0-Windows-Portable.zip`). Built natively on GitHub Actions `windows-latest`.
+- **Android Build:** Bumped `versionCode = 3`, `versionName = "1.2.0"` with preserved signing key for seamless in-place upgrade over v1.0.0 and v1.1.0.
+
 ## v1.1.0-beta.1 — 2026-12-21
 - **Removed Local FastAPI Production Dependency (`http://10.0.2.2:8000`):** Migrated AI control center to Firebase AI Logic / Spark free-tier architecture (`firebase/` modules + `firebase-config/` rules/indexes/Remote Config template + `docs/FIREBASE_SETUP.md`). Launches cleanly in Local Mode without `google-services.json`. Free-tier models: `gemini-2.5-flash`, `gemini-2.0-flash`, `gemini-2.0-flash-lite`.
 - **Single Consistent 11-State Workflow Machine (`WorkflowStateResolver`):** Eliminated conflicting `WAIT` / `MANUAL_REVIEW` states, deduplicated event logging, added `Go to Destination` button matching, and surfaced explicit reasons whenever `MANUAL_REVIEW` is genuinely needed.

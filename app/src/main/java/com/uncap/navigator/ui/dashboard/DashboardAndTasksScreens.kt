@@ -67,8 +67,9 @@ fun HomeDashboardScreen(vm: UncapViewModel, onNavigate: (String) -> Unit) {
     val tabs by vm.tabs.collectAsState()
     val fb by vm.firebaseInfo.collectAsState()
     val ip by vm.publicIp.collectAsState()
-    val wf by vm.workflow.collectAsState()
+    val tabTasks by vm.tabTasks.collectAsState()
     val localUrl by vm.localServerUrl.collectAsState()
+    val activeTaskSummary = tabTasks.values.firstOrNull { it.active }?.state?.label ?: "IDLE"
 
     val completed = tasks.count { it.status == "COMPLETED" }
     val failed = tasks.count { it.status == "FAILED" }
@@ -85,7 +86,7 @@ fun HomeDashboardScreen(vm: UncapViewModel, onNavigate: (String) -> Unit) {
                     UncapLogoMark(size = 42.dp)
                     Column {
                         Text("UNCAP", color = uc.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 2.sp)
-                        Text("v1.1.0 • Intelligent Web Navigation", color = uc.secondary, fontSize = 10.sp)
+                        Text("v1.2.0 • Intelligent Web Navigation", color = uc.secondary, fontSize = 10.sp)
                     }
                 }
                 StatusBadge(
@@ -101,7 +102,7 @@ fun HomeDashboardScreen(vm: UncapViewModel, onNavigate: (String) -> Unit) {
                     AiAnalysisOrb(active = fb.geminiReady, size = 46.dp)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(fb.statusLabel, color = uc.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        Text("${ip.flagEmoji()} ${ip.ip} • ${tabs.size} tab(s) • State: ${wf.state.label}", color = uc.textSecondary, fontSize = 11.sp)
+                        Text("${ip.flagEmoji()} ${ip.ip} • ${tabs.size} tab(s) • Task: $activeTaskSummary", color = uc.textSecondary, fontSize = 11.sp)
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -333,6 +334,7 @@ fun SettingsScreen(vm: UncapViewModel) {
     val ctx = LocalContext.current
     val s by vm.settings.collectAsState()
     val fb by vm.firebaseInfo.collectAsState()
+    val gem by vm.geminiDiag.collectAsState()
     val engine by vm.engineInfo.collectAsState()
 
     LazyColumn(
@@ -353,10 +355,10 @@ fun SettingsScreen(vm: UncapViewModel) {
                 }
                 Spacer(Modifier.height(4.dp))
                 Text("Status: ${fb.statusLabel}", color = uc.secondary, fontSize = 11.sp)
-                Text("Quota: ${fb.quotaInfo}", color = uc.textSecondary, fontSize = 10.sp)
-                if (fb.lastError.isNotBlank()) {
-                    Text("Note: ${fb.lastError}", color = uc.warning, fontSize = 10.sp)
-                }
+                Text("Firebase Init: ${gem.firebaseInitialized} • Gemini Connected: ${gem.geminiConnected}", color = if (gem.geminiConnected) uc.success else uc.warning, fontSize = 10.sp)
+                Text("Requests: ${gem.totalRequests} total / ${gem.failedRequests} failed • App Check: ${gem.appCheckStatus}", color = uc.textSecondary, fontSize = 10.sp)
+                Text("Backend: ${gem.backendStatus}", color = uc.textSecondary, fontSize = 10.sp)
+                Text("Last Response: ${gem.lastProviderResponse}", color = uc.textSecondary, fontSize = 10.sp)
                 Spacer(Modifier.height(8.dp))
                 Text("Free-Tier Gemini Model", color = uc.textSecondary, fontSize = 11.sp)
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

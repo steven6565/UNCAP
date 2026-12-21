@@ -1,25 +1,20 @@
-# UNCAP — Intelligent Web Navigation
+# UNCAP — Intelligent Web Navigation (Android & Windows)
 
-**Version:** `1.0.0` (`versionCode = 1`) | **Package:** `com.uncap.navigator` | **Theme:** Midnight Black `#050810` + Electric Blue `#387BFF` (Liquid Glass)
+**Version:** `1.2.0` (`versionCode = 3`) | **Android Package:** `com.uncap.navigator` | **Theme:** Midnight Blue `#030712` + Electric Blue `#3478FF` + Cyan `#00D9FF` (Liquid Glass V2)
 
-AI-assisted Android browser workflow application strictly for **owned and explicitly authorized websites** and non-monetized QA test environments.
+Cross-platform AI-assisted browser workflow application strictly for **owned and explicitly authorized websites** and non-monetized QA test environments.
 
-## Highlights
-- Liquid Glass Midnight Black + Electric Blue Compose Material 3 UI with animated unlocking Splash Screen, glowing AI Analysis Orb, animated Countdown Ring, and floating 5-tab navigation (`Home`, `Tasks`, `Browser`, `History`, `Settings`).
-- **Gemini AI Integration via Secure FastAPI Backend (`backend/`):** Zero API keys embedded inside the APK! Uses official `google-genai` SDK with strict JSON validation, rate limiting, token counters, and clearly labeled `local-fixture` demo mode when `GEMINI_API_KEY` is unset.
-- **Safety First:** Respects real countdown timers locally (never calls Gemini every second), validates every AI action via `AiActionValidator`, strips secrets/cookies/prompt-injection via `InputSanitizer`, enforces domain allowlists, cancels SSL errors, and pauses for manual review on CAPTCHAs or login forms.
-- **Built-In Non-Monetized Local Test Site (`test-website/` + `LocalTestSiteServer`):** One-tap test of the full `10s → Continue → 5s → Next → destination (3s/5s wait)` workflow directly on-device.
+## Platforms
+- **Android (`app/`):** Kotlin, Jetpack Compose Material 3, AndroidX WebKit `WebView`, Room, DataStore, Keystore vault, Firebase AI Logic / Spark templates. Persistent tab pool (`PersistentTabManager`) preserves scroll position, history, and tasks with zero reloads when switching tabs.
+- **Windows (`windows/`):** Native .NET 8 WPF + Microsoft Edge WebView2 (`win-x64`) desktop application with persistent per-tab `WebView2` pool, per-tab user-data directories, keyboard shortcuts, Dark/Light theme, diagnostics dialog, and Inno Setup installer.
+- **Optional Backend (`backend/`):** Reference FastAPI service using the official `google-genai` SDK (no longer required for Android local operation).
+- **Test Website (`test-website/`):** Built-in non-monetized 3-step countdown workflow site (`10s → Continue → 5s → Next → Destination`).
 
-## Quick Start
-```bash
-# Android APK
-gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
-
-# FastAPI Gemini Backend
-cd backend
-cp .env.example .env  # add your GEMINI_API_KEY on the server only
-pip install -r requirements.txt
-uvicorn main:app --host 0.0.0.0 --port 8000
-```
-
-See [docs/GEMINI_SETUP.md](docs/GEMINI_SETUP.md) for secure Gemini configuration.
+## Documentation
+- [docs/ANDROID_SETUP.md](docs/ANDROID_SETUP.md)
+- [docs/WINDOWS_SETUP.md](docs/WINDOWS_SETUP.md)
+- [docs/FIREBASE_SETUP.md](docs/FIREBASE_SETUP.md)
+- [docs/GEMINI_SETUP.md](docs/GEMINI_SETUP.md)
+- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
+- [docs/UPDATE_GUIDE.md](docs/UPDATE_GUIDE.md)
+- [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md)

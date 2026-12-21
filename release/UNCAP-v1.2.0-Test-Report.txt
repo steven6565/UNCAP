@@ -1,0 +1,31 @@
+UNCAP v1.2.0 — Android & Windows Verification Test Report
+===========================================================
+Tag: v1.2.0-beta.1
+Date: 2026-12-21
+Android Package: com.uncap.navigator (versionCode=3, versionName=1.2.0)
+Android Cert SHA-256: b4db4d125d18a0b80c3f4a9e032798eb6cfb524afbec02272d394a611b3ddd30
+
+ANDROID BUILD & STATIC CHECKS (Termux aarch64)
+----------------------------------------------
+[PASS] :app:assembleDebug (BUILD SUCCESSFUL in 2m 22s, 54 MB APK)
+[PASS] :app:testDebugUnitTest (7/7 tests passed: UncapUnitTests 4, WorkflowStateTests 2, V120StabilityTests 1)
+[PASS] :app:lintDebug (0 errors, 62 warnings, 1 info)
+[PASS] apksigner verify (APK Signature Scheme v2 verified; matches v1.0.0/v1.1.0 key)
+[PASS] aapt2 dump badging (minSdk=29, targetSdk=34, ABIs: arm64-v8a, armeabi-v7a)
+[PASS] Secret scan (repo & source ZIP: 0 hits)
+
+RUNTIME / DEVICE TESTS (NO EMULATOR/ADB IN TERMUX)
+--------------------------------------------------
+[NOT TESTED] Fresh APK install & in-place upgrade over v1.1.0 on physical Android device
+[NOT TESTED] 5-tab / 50x switch zero-reload test against live HTTP server counter
+[NOT TESTED] Scroll position, form state & history preservation on live WebView
+[NOT TESTED] Concurrent multi-tab task execution & individual task cancellation on device
+[NOT TESTED] Live Gemini / Firebase AI Logic request & quota exhaustion test
+[NOT TESTED] Live countdown accuracy & 3s/5s destination wait on device WebView
+[NOT TESTED] Network disconnection, low-memory kill, rotation & renderer recovery
+[NOT TESTED] Live Windows 10/11 GUI launch, resizing & WebView2 tab-switch test
+[NOT TESTED] Unauthenticated GitHub update check (repo is private)
+
+WINDOWS BUILD & TESTS (GitHub Actions windows-latest)
+-----------------------------------------------------
+Status will be verified from the workflow run for tag v1.2.0-beta.1.

@@ -14,6 +14,7 @@ import com.uncap.navigator.BuildConfig
 import com.uncap.navigator.browser.BrowserEngineInfo
 import com.uncap.navigator.browser.BrowserProfileManager
 import com.uncap.navigator.browser.BrowserTabSession
+import com.uncap.navigator.browser.PersistentTabManager
 import com.uncap.navigator.database.TaskRecordEntity
 import com.uncap.navigator.database.TaskTemplateEntity
 import com.uncap.navigator.database.UncapDatabase
@@ -21,9 +22,10 @@ import com.uncap.navigator.database.WorkflowEventEntity
 import com.uncap.navigator.domain.PageSnapshot
 import com.uncap.navigator.domain.TaskConfig
 import com.uncap.navigator.domain.UrlAllowlistValidator
-import com.uncap.navigator.firebase.FirebaseAIService
 import com.uncap.navigator.firebase.FirebaseConnectionInfo
 import com.uncap.navigator.firebase.FirebaseInitializer
+import com.uncap.navigator.firebase.GeminiConnectionVerifier
+import com.uncap.navigator.firebase.GeminiDiagnosticsState
 import com.uncap.navigator.network.PublicIpInfo
 import com.uncap.navigator.network.PublicIpMonitor
 import com.uncap.navigator.timer.CountdownParser
@@ -45,6 +47,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 private val Context.uncapPrefs by preferencesDataStore(name = "uncap_settings")
 
@@ -56,16 +59,22 @@ data class UncapSettings(
     val defaultPresetId: String = "android_mobile"
 )
 
-data class LiveWorkflowState(
+/** Strictly independent per-tab task state so one tab never interferes with another. */
+data class TabTaskState(
+    val taskId: String = UUID.randomUUID().toString().take(8),
+    val tabId: String,
+    val active: Boolean = false,
     val state: UncapWorkflowState = UncapWorkflowState.INITIALIZING,
     val config: TaskConfig = TaskConfig(),
-    val currentUrl: String = "",
     val stepIndex: Int = 0,
     val remainingSeconds: Int = 0,
     val initialTimerSeconds: Int = 10,
-    val reason: String = "Ready",
+    val reason: String = "Browsing mode (no active QA task)",
     val lastAction: String = "—",
     val elapsedSeconds: Int = 0,
+    val startWallMs: Long = 0L,
+    val destWaitStartMs: Long = 0L,
+    val lastClickedKey: String = "",
     val clickActionNonce: Long = 0L,
     val clickButtonHint: String = ""
 )
@@ -73,6 +82,8 @@ data class LiveWorkflowState(
 class UncapViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx = app.applicationContext
     private val db by lazy { UncapDatabase.getInstance(ctx) }
+    val tabManager = PersistentTabManager()
+
     private val safeHandler = CoroutineExceptionHandler { _, t ->
         _toast.value = "Recovered: ${t.message?.take(60) ?: "error"}"
     }
@@ -93,11 +104,14 @@ class UncapViewModel(app: Application) : AndroidViewModel(app) {
     private val _settings = MutableStateFlow(UncapSettings())
     val settings: StateFlow<UncapSettings> = _settings.asStateFlow()
 
-    // Firebase AI Logic / Spark Free-Tier connection info (NO FastAPI 10.0.2.2 dependency!)
     private val _firebaseInfo = MutableStateFlow(FirebaseInitializer.initialInfo())
     val firebaseInfo: StateFlow<FirebaseConnectionInfo> = _firebaseInfo.asStateFlow()
 
-    // Chrome-style Multi-Tab Manager (independent sessions, ONE full-size webpage visible)
+    private val _geminiDiag = MutableStateFlow(
+        GeminiDiagnosticsState(firebaseInitialized = FirebaseInitializer.isConfigured())
+    )
+    val geminiDiag: StateFlow<GeminiDiagnosticsState> = _geminiDiag.asStateFlow()
+
     private val _tabs = MutableStateFlow<List<BrowserTabSession>>(emptyList())
     val tabs: StateFlow<List<BrowserTabSession>> = _tabs.asStateFlow()
 
@@ -107,16 +121,14 @@ class UncapViewModel(app: Application) : AndroidViewModel(app) {
     private val _closedTabsBackup = MutableStateFlow<List<BrowserTabSession>>(emptyList())
     val closedTabsBackup: StateFlow<List<BrowserTabSession>> = _closedTabsBackup.asStateFlow()
 
-    // Real Verified Public IP & Browser Engine info
+    private val _tabTasks = MutableStateFlow<Map<String, TabTaskState>>(emptyMap())
+    val tabTasks: StateFlow<Map<String, TabTaskState>> = _tabTasks.asStateFlow()
+
     private val _publicIp = MutableStateFlow(PublicIpInfo())
     val publicIp: StateFlow<PublicIpInfo> = _publicIp.asStateFlow()
 
     private val _engineInfo = MutableStateFlow(BrowserEngineInfo())
     val engineInfo: StateFlow<BrowserEngineInfo> = _engineInfo.asStateFlow()
-
-    // Single consistent 11-state workflow state
-    private val _workflow = MutableStateFlow(LiveWorkflowState())
-    val workflow: StateFlow<LiveWorkflowState> = _workflow.asStateFlow()
 
     private val _localServerUrl = MutableStateFlow<String?>(null)
     val localServerUrl: StateFlow<String?> = _localServerUrl.asStateFlow()
@@ -124,11 +136,8 @@ class UncapViewModel(app: Application) : AndroidViewModel(app) {
     private val _toast = MutableStateFlow("")
     val toast: StateFlow<String> = _toast.asStateFlow()
 
-    private val stuckTracker = StuckTimerTracker(maxStuckTicks = 8)
-    private var workflowStartTs: Long = 0L
-    private var lastClickedKey: String = ""
+    private val stuckTrackers = mutableMapOf<String, StuckTimerTracker>()
     private var lastLoggedEventKey: String = ""
-    private var destinationWaitStartedTs: Long = 0L
     private var nextTabNumber = 1
 
     init {
@@ -144,6 +153,7 @@ class UncapViewModel(app: Application) : AndroidViewModel(app) {
                     defaultPresetId = p[kPreset] ?: "android_mobile"
                 )
                 _firebaseInfo.value = FirebaseInitializer.initialInfo(model)
+                _geminiDiag.value = _geminiDiag.value.copy(activeModel = model)
             }
             _engineInfo.value = runCatching { BrowserProfileManager.inspectEngine(ctx) }.getOrDefault(BrowserEngineInfo())
             refreshPublicIp()
@@ -151,6 +161,7 @@ class UncapViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        tabManager.destroyAll()
         LocalTestSiteServer.stop()
         super.onCleared()
     }
@@ -162,6 +173,7 @@ class UncapViewModel(app: Application) : AndroidViewModel(app) {
         val next = _settings.value.transform()
         _settings.value = next
         _firebaseInfo.value = _firebaseInfo.value.copy(selectedModel = next.geminiModel)
+        _geminiDiag.value = _geminiDiag.value.copy(activeModel = next.geminiModel)
         viewModelScope.launch(Dispatchers.IO + safeHandler) {
             runCatching {
                 ctx.uncapPrefs.edit {
@@ -176,24 +188,34 @@ class UncapViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun testFirebaseAI() {
-        _firebaseInfo.value = FirebaseAIService.testConnection(_settings.value.geminiModel)
-        showToast(_firebaseInfo.value.statusLabel)
+        val updated = GeminiConnectionVerifier.runHonestCheck(_geminiDiag.value, _settings.value.geminiModel)
+        _geminiDiag.value = updated
+        _firebaseInfo.value = _firebaseInfo.value.copy(
+            firebaseConfigured = updated.firebaseInitialized,
+            geminiReady = updated.geminiConnected,
+            selectedModel = updated.activeModel,
+            statusLabel = if (updated.geminiConnected) "Gemini Connected" else "Offline / Not Verified",
+            lastError = updated.authError
+        )
+        showToast(if (updated.geminiConnected) "Gemini connected" else "Gemini check: ${updated.authError.take(55)}")
     }
 
     fun refreshPublicIp() {
-        viewModelScope.launch(safeHandler) {
-            _publicIp.value = PublicIpMonitor.fetch()
-        }
+        viewModelScope.launch(safeHandler) { _publicIp.value = PublicIpMonitor.fetch() }
     }
 
-    // ---- Chrome-Style Multi-Tab Controls ----
-    fun addTab(url: String = "https://example.com", presetId: String = _settings.value.defaultPresetId, title: String = "Tab #$nextTabNumber"): BrowserTabSession {
+    // ---- Persistent Tab Management (ZERO reloads on switch!) ----
+    fun addTab(
+        url: String = "https://example.com",
+        presetId: String = _settings.value.defaultPresetId,
+        title: String = "Tab #$nextTabNumber"
+    ): BrowserTabSession {
         val session = BrowserTabSession(
             tabNumber = nextTabNumber++,
             title = title,
             url = url,
             presetId = presetId,
-            status = UncapWorkflowState.LOADING.label
+            status = "LOADING"
         )
         _tabs.value = _tabs.value + session
         _activeTabId.value = session.id
@@ -203,34 +225,40 @@ class UncapViewModel(app: Application) : AndroidViewModel(app) {
     fun selectTab(tabId: String) {
         if (_tabs.value.any { it.id == tabId }) {
             _activeTabId.value = tabId
+            tabManager.showOnly(tabId)
         }
     }
 
     fun closeTab(tabId: String) {
         val target = _tabs.value.firstOrNull { it.id == tabId } ?: return
         _closedTabsBackup.value = (listOf(target) + _closedTabsBackup.value).take(10)
+        tabManager.destroyTab(tabId)
+        stuckTrackers.remove(tabId)
+        _tabTasks.value = _tabTasks.value - tabId
         val remaining = _tabs.value.filterNot { it.id == tabId }
         _tabs.value = remaining
         if (_activeTabId.value == tabId) {
-            _activeTabId.value = remaining.lastOrNull()?.id
+            val next = remaining.lastOrNull()?.id
+            _activeTabId.value = next
+            tabManager.showOnly(next)
         }
     }
 
     fun closeAllTabs() {
         if (_tabs.value.isNotEmpty()) _closedTabsBackup.value = _tabs.value
+        tabManager.destroyAll()
+        stuckTrackers.clear()
+        _tabTasks.value = emptyMap()
         _tabs.value = emptyList()
         _activeTabId.value = null
-        stopTask("All tabs closed")
     }
 
     fun restorePreviousSession() {
         val backup = _closedTabsBackup.value
-        if (backup.isEmpty()) {
-            showToast("No previous session to restore")
-            return
-        }
+        if (backup.isEmpty()) { showToast("No previous session"); return }
         _tabs.value = backup
-        _activeTabId.value = backup.firstOrNull()?.id
+        val firstId = backup.firstOrNull()?.id
+        _activeTabId.value = firstId
         _closedTabsBackup.value = emptyList()
         showToast("Restored ${backup.size} tab(s)")
     }
@@ -276,75 +304,79 @@ class UncapViewModel(app: Application) : AndroidViewModel(app) {
         return url
     }
 
-    // ---- Single Consistent 11-State Workflow Orchestration ----
+    // ---- Independent Per-Tab Task Controls ----
     fun startTask(config: TaskConfig, tabCount: Int = 1, presetId: String = _settings.value.defaultPresetId) {
-        stuckTracker.reset()
-        lastClickedKey = ""
-        lastLoggedEventKey = ""
-        destinationWaitStartedTs = 0L
-        workflowStartTs = System.currentTimeMillis()
-
         val count = tabCount.coerceIn(1, 10)
+        val now = System.currentTimeMillis()
+        val nextTasks = _tabTasks.value.toMutableMap()
         repeat(count) { idx ->
-            addTab(url = config.targetUrl, presetId = presetId, title = "${config.taskName.take(12)} #${idx + 1}")
+            val tab = addTab(
+                url = config.targetUrl,
+                presetId = presetId,
+                title = "${config.taskName.take(12)} #${idx + 1}"
+            )
+            stuckTrackers[tab.id] = StuckTimerTracker(maxStuckTicks = 8)
+            nextTasks[tab.id] = TabTaskState(
+                tabId = tab.id,
+                active = true,
+                state = UncapWorkflowState.LOADING,
+                config = config,
+                stepIndex = 1,
+                startWallMs = now,
+                reason = "Opening target URL"
+            )
         }
-
-        _workflow.value = LiveWorkflowState(
-            state = UncapWorkflowState.LOADING,
-            config = config,
-            currentUrl = config.targetUrl,
-            stepIndex = 1,
-            reason = "Opening target URL in ${count} tab(s)"
-        )
-        logUnique(config.taskName, "INFO", "Started ${config.taskName} (${count} tab(s))")
+        _tabTasks.value = nextTasks
+        logUnique(config.taskName, "INFO", "Started ${count} independent tab task(s)")
     }
 
-    fun pauseAll() {
-        val cur = _workflow.value
-        if (cur.state !in listOf(UncapWorkflowState.COMPLETED, UncapWorkflowState.STOPPED, UncapWorkflowState.FAILED)) {
-            _workflow.value = cur.copy(state = UncapWorkflowState.STOPPED, reason = "Paused by user")
-            _tabs.value = _tabs.value.map { it.copy(paused = true, status = "STOPPED") }
-        }
+    fun pauseTab(tabId: String) {
+        val t = _tabTasks.value[tabId] ?: return
+        _tabTasks.value = _tabTasks.value + (tabId to t.copy(active = false, state = UncapWorkflowState.STOPPED, reason = "Paused"))
+        updateTabMeta(tabId, status = "PAUSED", reason = "Paused")
     }
 
-    fun resumeAll() {
-        val cur = _workflow.value
-        _tabs.value = _tabs.value.map { it.copy(paused = false, status = "LOADING") }
-        _workflow.value = cur.copy(state = UncapWorkflowState.LOADING, reason = "Resumed workflow")
+    fun resumeTab(tabId: String) {
+        val t = _tabTasks.value[tabId] ?: return
+        _tabTasks.value = _tabTasks.value + (tabId to t.copy(active = true, state = UncapWorkflowState.LOADING, reason = "Resumed"))
+        updateTabMeta(tabId, status = "LOADING", reason = "Resumed")
     }
 
-    fun stopTask(reason: String = "Stopped by user") {
-        val cur = _workflow.value
-        if (cur.state == UncapWorkflowState.INITIALIZING || cur.state == UncapWorkflowState.STOPPED) return
-        val elapsed = if (workflowStartTs > 0) ((System.currentTimeMillis() - workflowStartTs) / 1000L).toInt() else 0
-        _workflow.value = cur.copy(state = UncapWorkflowState.STOPPED, elapsedSeconds = elapsed, reason = reason)
-        persistTask("STOPPED", reason, elapsed)
+    fun stopTabTask(tabId: String, reason: String = "Stopped by user") {
+        val t = _tabTasks.value[tabId] ?: return
+        val elapsed = if (t.startWallMs > 0) ((System.currentTimeMillis() - t.startWallMs) / 1000L).toInt() else 0
+        _tabTasks.value = _tabTasks.value + (tabId to t.copy(active = false, state = UncapWorkflowState.STOPPED, elapsedSeconds = elapsed, reason = reason))
+        updateTabMeta(tabId, status = "STOPPED", reason = reason)
+        persistTask(t.config, "STOPPED", t.stepIndex, elapsed, reason)
     }
 
-    fun onPageSnapshot(snapshot: PageSnapshot) {
-        val cur = _workflow.value
-        if (cur.state in listOf(UncapWorkflowState.INITIALIZING, UncapWorkflowState.COMPLETED, UncapWorkflowState.STOPPED, UncapWorkflowState.FAILED)) {
+    fun pauseAll() { _tabTasks.value.keys.forEach { pauseTab(it) } }
+    fun resumeAll() { _tabTasks.value.keys.forEach { resumeTab(it) } }
+
+    fun onTabSnapshot(tabId: String, snapshot: PageSnapshot) {
+        val t = _tabTasks.value[tabId] ?: return
+        if (!t.active) return // Ordinary browsing tabs stay quiet — NO intrusive MANUAL_REVIEW!
+
+        val elapsed = if (t.startWallMs > 0) ((System.currentTimeMillis() - t.startWallMs) / 1000L).toInt() else 0
+        if (elapsed >= t.config.maxDurationSeconds) {
+            _tabTasks.value = _tabTasks.value + (tabId to t.copy(active = false, state = UncapWorkflowState.FAILED, elapsedSeconds = elapsed, reason = "Max duration exceeded"))
+            persistTask(t.config, "FAILED", t.stepIndex, elapsed, "Max duration exceeded")
             return
         }
-        val elapsed = ((System.currentTimeMillis() - workflowStartTs) / 1000L).toInt()
-        if (elapsed >= cur.config.maxDurationSeconds) {
-            _workflow.value = cur.copy(state = UncapWorkflowState.FAILED, elapsedSeconds = elapsed, reason = "Max duration exceeded")
-            persistTask("FAILED", "Max duration exceeded", elapsed)
-            return
-        }
-        if (cur.stepIndex > cur.config.maxSteps) {
-            _workflow.value = cur.copy(state = UncapWorkflowState.FAILED, elapsedSeconds = elapsed, reason = "Max steps reached")
-            persistTask("FAILED", "Max steps reached", elapsed)
+        if (t.stepIndex > t.config.maxSteps) {
+            _tabTasks.value = _tabTasks.value + (tabId to t.copy(active = false, state = UncapWorkflowState.FAILED, elapsedSeconds = elapsed, reason = "Max steps reached"))
+            persistTask(t.config, "FAILED", t.stepIndex, elapsed, "Max steps reached")
             return
         }
 
-        val allowed = UrlAllowlistValidator.isAllowedUrl(snapshot.url, cur.config.targetUrl, cur.config.destinationUrl)
+        val tracker = stuckTrackers.getOrPut(tabId) { StuckTimerTracker(maxStuckTicks = 8) }
+        val allowed = UrlAllowlistValidator.isAllowedUrl(snapshot.url, t.config.targetUrl, t.config.destinationUrl)
         val secs = CountdownParser.extractSeconds(snapshot.timerText.ifBlank { snapshot.visibleText })
-        val health = stuckTracker.observe(secs)
+        val health = tracker.observe(secs)
 
         val decision = WorkflowStateResolver.resolve(
             url = snapshot.url,
-            destinationHint = cur.config.destinationUrl,
+            destinationHint = t.config.destinationUrl,
             hasCaptcha = snapshot.hasCaptchaMarker,
             hasPasswordField = snapshot.hasPasswordField,
             timerSeconds = secs,
@@ -353,78 +385,54 @@ class UncapViewModel(app: Application) : AndroidViewModel(app) {
             allowedDomain = allowed
         )
 
-        val activeId = _activeTabId.value
-        if (activeId != null) {
-            updateTabMeta(activeId, url = snapshot.url, title = snapshot.title, status = decision.nextState.label, reason = decision.reason)
-        }
+        updateTabMeta(tabId, url = snapshot.url, title = snapshot.title, status = decision.nextState.label, reason = decision.reason)
 
         when (decision.nextState) {
             UncapWorkflowState.DESTINATION_REACHED -> {
-                if (destinationWaitStartedTs == 0L) {
-                    destinationWaitStartedTs = System.currentTimeMillis()
-                    logUnique(cur.config.taskName, "OK", "Destination reached — waiting ${cur.config.finalWaitSeconds}s")
-                }
-                val waited = ((System.currentTimeMillis() - destinationWaitStartedTs) / 1000L).toInt()
-                val rem = (cur.config.finalWaitSeconds - waited).coerceAtLeast(0)
+                val destStart = if (t.destWaitStartMs == 0L) System.currentTimeMillis() else t.destWaitStartMs
+                val waited = ((System.currentTimeMillis() - destStart) / 1000L).toInt()
+                val rem = (t.config.finalWaitSeconds - waited).coerceAtLeast(0)
                 if (rem == 0) {
-                    _workflow.value = cur.copy(
-                        state = UncapWorkflowState.COMPLETED,
-                        currentUrl = snapshot.url,
-                        remainingSeconds = 0,
-                        lastAction = "COMPLETED",
-                        elapsedSeconds = elapsed,
-                        reason = "Workflow completed & destination verified"
-                    )
-                    persistTask("COMPLETED", "Destination reached & held ${cur.config.finalWaitSeconds}s", elapsed)
+                    _tabTasks.value = _tabTasks.value + (tabId to t.copy(
+                        active = false, state = UncapWorkflowState.COMPLETED, remainingSeconds = 0,
+                        elapsedSeconds = elapsed, destWaitStartMs = destStart, lastAction = "COMPLETED",
+                        reason = "Destination reached & held ${t.config.finalWaitSeconds}s"
+                    ))
+                    persistTask(t.config, "COMPLETED", t.stepIndex, elapsed, "Destination reached & verified")
                 } else {
-                    _workflow.value = cur.copy(
-                        state = UncapWorkflowState.DESTINATION_REACHED,
-                        currentUrl = snapshot.url,
-                        remainingSeconds = rem,
-                        initialTimerSeconds = cur.config.finalWaitSeconds,
-                        elapsedSeconds = elapsed,
-                        reason = "Final wait ${rem}s remaining"
-                    )
+                    _tabTasks.value = _tabTasks.value + (tabId to t.copy(
+                        state = UncapWorkflowState.DESTINATION_REACHED, remainingSeconds = rem,
+                        initialTimerSeconds = t.config.finalWaitSeconds, elapsedSeconds = elapsed,
+                        destWaitStartMs = destStart, reason = "Final wait ${rem}s remaining"
+                    ))
                 }
             }
             UncapWorkflowState.WAITING -> {
-                _workflow.value = cur.copy(
-                    state = UncapWorkflowState.WAITING,
-                    currentUrl = snapshot.url,
-                    remainingSeconds = decision.remainingSeconds,
-                    initialTimerSeconds = maxOf(cur.initialTimerSeconds, decision.remainingSeconds),
-                    elapsedSeconds = elapsed,
-                    reason = decision.reason,
-                    lastAction = "WAIT"
-                )
+                _tabTasks.value = _tabTasks.value + (tabId to t.copy(
+                    state = UncapWorkflowState.WAITING, remainingSeconds = decision.remainingSeconds,
+                    initialTimerSeconds = maxOf(t.initialTimerSeconds, decision.remainingSeconds),
+                    elapsedSeconds = elapsed, lastAction = "WAIT", reason = decision.reason
+                ))
             }
             UncapWorkflowState.READY -> {
                 val btn = decision.buttonToClick ?: return
                 val clickKey = "${snapshot.url}::$btn"
-                if (clickKey == lastClickedKey) return
-                lastClickedKey = clickKey
-                stuckTracker.reset()
-                _workflow.value = cur.copy(
-                    state = UncapWorkflowState.NAVIGATING,
-                    stepIndex = cur.stepIndex + 1,
-                    remainingSeconds = 0,
-                    elapsedSeconds = elapsed,
-                    lastAction = btn,
-                    reason = decision.reason,
-                    clickActionNonce = System.currentTimeMillis(),
-                    clickButtonHint = btn
-                )
-                logUnique(cur.config.taskName, "OK", "Navigating via '$btn'")
+                if (clickKey == t.lastClickedKey) return
+                tracker.reset()
+                _tabTasks.value = _tabTasks.value + (tabId to t.copy(
+                    state = UncapWorkflowState.NAVIGATING, stepIndex = t.stepIndex + 1,
+                    remainingSeconds = 0, elapsedSeconds = elapsed, lastAction = btn,
+                    lastClickedKey = clickKey, reason = decision.reason,
+                    clickActionNonce = System.currentTimeMillis(), clickButtonHint = btn
+                ))
+                logUnique(t.config.taskName, "OK", "Tab #${tabId.take(4)} navigating via '$btn'")
             }
             UncapWorkflowState.MANUAL_REVIEW -> {
-                _workflow.value = cur.copy(
-                    state = UncapWorkflowState.MANUAL_REVIEW,
-                    currentUrl = snapshot.url,
-                    elapsedSeconds = elapsed,
-                    reason = decision.reason,
-                    lastAction = "MANUAL_REVIEW"
-                )
-                logUnique(cur.config.taskName, "WARN", decision.reason)
+                _tabTasks.value = _tabTasks.value + (tabId to t.copy(
+                    active = false, state = UncapWorkflowState.MANUAL_REVIEW,
+                    elapsedSeconds = elapsed, lastAction = "MANUAL_REVIEW", reason = decision.reason
+                ))
+                logUnique(t.config.taskName, "WARN", "Tab #${tabId.take(4)}: ${decision.reason}")
             }
             else -> Unit
         }
@@ -439,21 +447,15 @@ class UncapViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun persistTask(status: String, summary: String, elapsed: Int) {
-        val cur = _workflow.value
+    private fun persistTask(cfg: TaskConfig, status: String, steps: Int, elapsed: Int, summary: String) {
         viewModelScope.launch(Dispatchers.IO + safeHandler) {
             db.dao().insertTask(
                 TaskRecordEntity(
-                    taskName = cur.config.taskName,
-                    targetUrl = cur.config.targetUrl,
-                    destinationUrl = cur.config.destinationUrl,
-                    status = status,
-                    stepsCompleted = cur.stepIndex,
-                    durationSeconds = elapsed,
-                    summary = summary
+                    taskName = cfg.taskName, targetUrl = cfg.targetUrl, destinationUrl = cfg.destinationUrl,
+                    status = status, stepsCompleted = steps, durationSeconds = elapsed, summary = summary
                 )
             )
-            logUnique(cur.config.taskName, if (status == "COMPLETED") "OK" else "WARN", "$status: $summary")
+            logUnique(cfg.taskName, if (status == "COMPLETED") "OK" else "WARN", "$status: $summary")
         }
     }
 
@@ -461,30 +463,17 @@ class UncapViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO + safeHandler) {
             db.dao().insertTemplate(
                 TaskTemplateEntity(
-                    name = config.taskName,
-                    targetUrl = config.targetUrl,
-                    destinationUrl = config.destinationUrl,
-                    finalWaitSeconds = config.finalWaitSeconds,
-                    maxSteps = config.maxSteps,
-                    pageTimeoutSeconds = config.pageTimeoutSeconds,
-                    maxRetries = config.maxRetries
+                    name = config.taskName, targetUrl = config.targetUrl, destinationUrl = config.destinationUrl,
+                    finalWaitSeconds = config.finalWaitSeconds, maxSteps = config.maxSteps,
+                    pageTimeoutSeconds = config.pageTimeoutSeconds, maxRetries = config.maxRetries
                 )
             )
             showToast("Template saved")
         }
     }
 
-    fun deleteTemplate(t: TaskTemplateEntity) {
-        viewModelScope.launch(Dispatchers.IO + safeHandler) { db.dao().deleteTemplate(t) }
-    }
-
-    fun clearHistory() {
-        viewModelScope.launch(Dispatchers.IO + safeHandler) {
-            db.dao().clearTasks(); db.dao().clearEvents()
-            showToast("History cleared")
-        }
-    }
-
+    fun deleteTemplate(t: TaskTemplateEntity) { viewModelScope.launch(Dispatchers.IO + safeHandler) { db.dao().deleteTemplate(t) } }
+    fun clearHistory() { viewModelScope.launch(Dispatchers.IO + safeHandler) { db.dao().clearTasks(); db.dao().clearEvents(); showToast("History cleared") } }
     fun clearBrowsingData() {
         runCatching {
             WebStorage.getInstance().deleteAllData()
@@ -495,15 +484,16 @@ class UncapViewModel(app: Application) : AndroidViewModel(app) {
 
     fun exportDiagnosticReport(): String {
         val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+        val d = _geminiDiag.value
         val text = buildString {
             appendLine("UNCAP v${BuildConfig.VERSION_NAME} Diagnostic Report ($stamp)")
-            appendLine("Firebase Configured: ${_firebaseInfo.value.firebaseConfigured}")
-            appendLine("Model: ${_firebaseInfo.value.selectedModel}")
+            appendLine("Open Persistent WebViews: ${tabManager.count()}")
+            appendLine("Firebase Init: ${d.firebaseInitialized} | Gemini Connected: ${d.geminiConnected}")
+            appendLine("Model: ${d.activeModel} | Requests: ${d.totalRequests} | Failed: ${d.failedRequests}")
             appendLine("Public IP: ${_publicIp.value.ip} (${_publicIp.value.countryCode})")
             appendLine("Engine: ${_engineInfo.value.pkg} ${_engineInfo.value.version} | MultiProfile: ${_engineInfo.value.multiProfileSupported}")
-            appendLine("Completed: ${taskHistory.value.count { it.status == "COMPLETED" }} | Failed: ${taskHistory.value.count { it.status == "FAILED" }}")
         }
-        val f = File(File(ctx.filesDir, "reports").apply { mkdirs() }, "uncap_report_v110.txt")
+        val f = File(File(ctx.filesDir, "reports").apply { mkdirs() }, "uncap_report_v120.txt")
         f.writeText(text)
         return f.absolutePath
     }
